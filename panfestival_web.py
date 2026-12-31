@@ -45,7 +45,7 @@ import webview
 # The app's own version. Bump this (and only this) for each release;
 # the GitHub release tag (v1.0.2, ...) is compared against it at
 # launch by the auto-updater below.
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 GITHUB_REPO = "panhead2016/PanFestival"
 
 
