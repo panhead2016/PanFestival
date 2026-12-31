@@ -327,6 +327,32 @@ HTML = r"""<!DOCTYPE html>
   .tapask-remember{display:flex; gap:8px; align-items:center;
     justify-content:center; margin-top:16px; color:var(--muted);
     font-size:13px; cursor:pointer;}
+  #settings{position:fixed; inset:0; z-index:55; display:flex;
+    align-items:center; justify-content:center;
+    background:rgba(8,3,18,.74);}
+  #settings.hidden{display:none;}
+  .settings-card{width:min(540px,94vw); text-align:left;}
+  .set-tabs{display:flex; gap:8px; align-items:center; margin-bottom:16px;}
+  .set-tab{padding:8px 16px; border-radius:99px; cursor:pointer;
+    border:1px solid var(--border); background:transparent;
+    color:var(--muted); font-size:14px; font-weight:600;}
+  .set-tab.active{color:var(--fg); background:var(--mutedbg);
+    border-color:var(--violet);}
+  .set-x{margin-left:auto;}
+  #pane-settings.hidden{display:none;}
+  #pane-about.hidden{display:none;}
+  #pane-about{text-align:center;}
+  .set-row{display:flex; gap:14px; align-items:center;
+    justify-content:space-between;}
+  .set-name{font-weight:700; font-size:15px;}
+  .set-desc{color:var(--muted); font-size:13px; margin-top:4px;
+    line-height:1.45;}
+  .set-control{flex:none; text-align:right;}
+  .set-value{display:block; color:var(--muted); font-size:13px;
+    margin-bottom:8px;}
+  .about-brand{font-size:28px; text-align:center;}
+  .about-blurb{margin-top:14px; line-height:1.55;}
+  #upd-status{min-height:20px; margin-top:10px;}
   .update-card{width:min(440px,92vw);
     background:linear-gradient(180deg, var(--card1), var(--card2));
     border:1px solid var(--border); border-radius:18px;
@@ -395,12 +421,7 @@ HTML = r"""<!DOCTYPE html>
   }
   #log::-webkit-scrollbar{width:9px;}
   #log::-webkit-scrollbar-thumb{background:#512E72; border-radius:5px;}
-  footer{flex:none; text-align:center; color:var(--muted);
-    font-size:11px; margin-top:8px;}
-  .foot-link{background:none; border:none; padding:0; cursor:pointer;
-    color:var(--muted); font:inherit;
-    text-decoration:underline dotted; text-underline-offset:2px;}
-  .foot-link:hover{color:var(--fg);}
+
 </style>
 </head>
 <body>
@@ -425,6 +446,7 @@ HTML = r"""<!DOCTYPE html>
   <div class="topbar pywebview-drag-region">
     <div class="wordmark">Pan<span>Festival</span></div>
     <div class="tb-btns">
+      <button class="tb-btn" id="set-open" title="Settings & About">&#x2699;</button>
       <button class="tb-btn" id="win-min" title="Minimize">&#8212;</button>
       <button class="tb-btn" id="win-max" title="Maximize">&#x25A2;</button>
       <button class="tb-btn close" id="win-close" title="Close">&#x2715;</button>
@@ -496,7 +518,7 @@ HTML = r"""<!DOCTYPE html>
     </div>
   </aside>
   </div>
-  <footer>Panhead Industries · <span id="app-ver"></span> · <button class="foot-link" id="tapask-change" title="Change where multi-part Tap folders go">Tap folders: <span id="tapask-state">ask each time</span></button></footer>
+
 
   <div id="updater" class="hidden">
     <div class="update-card">
@@ -524,6 +546,37 @@ HTML = r"""<!DOCTYPE html>
       </div>
       <div class="update-btns">
         <button class="update-btn" id="tapask-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="settings" class="hidden">
+    <div class="update-card settings-card">
+      <div class="set-tabs">
+        <button class="set-tab active" id="tab-settings">Settings</button>
+        <button class="set-tab" id="tab-about">About</button>
+        <button class="tb-btn close set-x" id="set-close" title="Close">&#x2715;</button>
+      </div>
+      <div id="pane-settings">
+        <div class="set-row">
+          <div class="set-info">
+            <div class="set-name">Tap folders</div>
+            <div class="set-desc">When a conversion uses two or more Tap parts, each part gets its own folder. Choose where those folders are created — or be asked every time.</div>
+          </div>
+          <div class="set-control">
+            <span class="set-value" id="tapask-state">ask each time</span>
+            <button class="update-btn" id="tapask-change">Change…</button>
+          </div>
+        </div>
+      </div>
+      <div id="pane-about" class="hidden">
+        <div class="wordmark about-brand">Pan<span>Festival</span></div>
+        <div class="update-text">Version <span id="about-ver"></span> · Panhead Industries</div>
+        <div class="update-text about-blurb">Turns Fortnite Festival Jam Tracks into ready-to-play songs for Clone Hero, YARG and Stage Tour — charts, stems, artwork and all.<br><br>Forged in Tennessee by one guy and his dog, out of love, spite, and an almost unreasonable attention to folder names.</div>
+        <div class="update-btns">
+          <button class="update-btn primary" id="upd-check">Check for updates</button>
+        </div>
+        <div class="update-text" id="upd-status"></div>
       </div>
     </div>
   </div>
@@ -741,7 +794,7 @@ HTML = r"""<!DOCTYPE html>
   }
 
   function pfVersion(v){
-    const el = document.getElementById("app-ver");
+    const el = document.getElementById("about-ver");
     if (el) el.textContent = "v" + v;
   }
   function pfUpdatePrompt(version){
@@ -849,6 +902,41 @@ HTML = r"""<!DOCTYPE html>
       }
     }
     pfTapState();
+
+  // Settings & About dialog (gear in the title bar). The brand/version
+  // line and the Tap-folders setting live here now, not in a footer.
+  function setTab(name){
+    document.getElementById("tab-settings").classList.toggle("active", name === "settings");
+    document.getElementById("tab-about").classList.toggle("active", name === "about");
+    document.getElementById("pane-settings").classList.toggle("hidden", name !== "settings");
+    document.getElementById("pane-about").classList.toggle("hidden", name !== "about");
+  }
+  document.getElementById("set-open").addEventListener("click", () => {
+    setTab("settings");
+    document.getElementById("settings").classList.remove("hidden");
+  });
+  document.getElementById("set-close").addEventListener("click", () => {
+    document.getElementById("settings").classList.add("hidden");
+  });
+  document.getElementById("tab-settings").addEventListener("click", () => setTab("settings"));
+  document.getElementById("tab-about").addEventListener("click", () => setTab("about"));
+  document.getElementById("upd-check").addEventListener("click", async () => {
+    const btn = document.getElementById("upd-check");
+    const st = document.getElementById("upd-status");
+    btn.disabled = true;
+    st.textContent = "Checking for updates…";
+    let res = "error";
+    try{ res = await window.pywebview.api.check_update_now(); }catch(e){}
+    btn.disabled = false;
+    if (res === "update"){
+      st.textContent = "";
+      document.getElementById("settings").classList.add("hidden");
+    } else if (res === "current"){
+      st.textContent = "You're up to date — this is the latest version.";
+    } else {
+      st.textContent = "Couldn't reach GitHub just now. Try again in a bit.";
+    }
+  });
     if (tapAskResolve){ const r = tapAskResolve; tapAskResolve = null; r(choice); }
   }
   document.getElementById("tapask-inside").addEventListener("click", () => tapAskDone("inside"));
@@ -1247,8 +1335,40 @@ class Api:
         threading.Thread(target=self._do_update, daemon=True).start()
         return True
 
+    def _fetch_update(self):
+        """GET the latest GitHub release and pick this copy's update.
+        Returns (version, url), or None when already current. Raises on
+        any fetch failure, so callers can tell 'current' from 'unknown'."""
+        import requests
+
+        r = requests.get(
+            f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+            timeout=10, headers={"User-Agent": "PanFestival"})
+        if r.status_code != 200:
+            raise RuntimeError(f"GitHub answered {r.status_code}")
+        return _pick_update(r.json(), APP_VERSION, _is_installed())
+
+    def check_update_now(self):
+        """Manual check from the About tab. Returns 'update' (the
+        prompt modal has been shown), 'current', or 'error'."""
+        try:
+            picked = self._fetch_update()
+        except Exception:
+            return "error"
+        if not picked:
+            return "current"
+        self._update_version, self._update_url = picked
+        self._update_installed = _is_installed()
+        if not self._update_url:
+            return "current"
+        try:
+            self._js("pfUpdatePrompt", self._update_version)
+        except Exception:
+            return "error"
+        return "update"
+
     def _check_update(self):
-        """At launch: stamp the version into the footer, then (frozen
+        """At launch: stamp the version into the About tab, then (frozen
         builds only) ask GitHub for the latest release. Any failure —
         offline, no release yet, rate limit — stays silent."""
         time.sleep(3)
@@ -1259,14 +1379,7 @@ class Api:
         if not getattr(sys, "frozen", False):
             return
         try:
-            import requests
-
-            r = requests.get(
-                f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
-                timeout=10, headers={"User-Agent": "PanFestival"})
-            if r.status_code != 200:
-                return
-            picked = _pick_update(r.json(), APP_VERSION, _is_installed())
+            picked = self._fetch_update()
             if picked:
                 self._update_version, self._update_url = picked
                 self._update_installed = _is_installed()
