@@ -54,18 +54,37 @@ def _parse_version(tag: str):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def _pick_update(release, current: str):
-    """(version, exe download URL) when a GitHub release dict offers a
-    newer PanFestival.exe than `current`, else None."""
+def _pick_update(release, current: str, installed: bool = False):
+    """(version, download URL) when a GitHub release dict offers a newer
+    build than `current`, else None. Asset names are matched EXACTLY:
+    installed copies take PanFestival-Setup.exe, portable copies take
+    PanFestival.exe — a release carrying both can never feed the
+    installer to a portable copy or the other way round. (The 1.0.1
+    picker took the first .exe it saw; releases must therefore keep
+    PanFestival.exe as the FIRST uploaded asset for its sake.)"""
     remote = _parse_version(release.get("tag_name", ""))
     local = _parse_version(current)
     if remote is None or local is None or remote <= local:
         return None
+    want = "panfestival-setup.exe" if installed else "panfestival.exe"
     for asset in release.get("assets", []):
-        if str(asset.get("name", "")).lower().endswith(".exe"):
+        if str(asset.get("name", "")).lower() == want:
             return (str(release.get("tag_name", "")).lstrip("v"),
                     asset.get("browser_download_url", ""))
     return None
+
+
+def _is_installed() -> bool:
+    """True when running from an Inno Setup install — its uninstaller
+    (unins000.exe) sits beside the exe. False for the portable build
+    and for dev runs."""
+    if not getattr(sys, "frozen", False):
+        return False
+    try:
+        return (Path(sys.executable).resolve().parent
+                / "unins000.exe").exists()
+    except Exception:
+        return False
 
 STSUITE_API = "https://api.github.com/repos/iamjrmh/STSuite/releases/latest"
 PLACEHOLDER = "Choose where to save the songs!"
@@ -698,7 +717,7 @@ HTML = r"""<!DOCTYPE html>
   }
   function pfUpdatePrompt(version){
     document.getElementById("update-text").textContent =
-      "PanFestival " + version + " is available. Update now? The app will download it and restart.";
+      "PanFestival " + version + " is available. Update now? It will download and take care of the rest.";
     document.getElementById("updater").classList.remove("hidden");
   }
   function pfUpdateProgress(pct){
@@ -888,6 +907,20 @@ def resource_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
+def tools_dir() -> Path:
+    """Folder holding blurlconvert.exe / ffmpeg.exe / keys.bin. An
+    installed copy keeps them together in a tools folder beside the
+    exe — one stable address, so Windows Defender learns the files
+    instead of swatting a fresh temp-folder extraction every launch
+    (the WinError 225 false positive). Portable and dev runs fall back
+    to the bundled resources."""
+    if getattr(sys, "frozen", False):
+        t = Path(sys.executable).resolve().parent / "tools"
+        if (t / "blurlconvert.exe").exists():
+            return t
+    return resource_dir()
+
+
 class LogWriter(io.TextIOBase):
     """File-like sink that forwards whole lines to the GUI log, dropping
     tqdm progress-bar spam."""
@@ -944,6 +977,7 @@ class Api:
         self._prog_total = 0
         self._update_url = ""
         self._update_version = ""
+        self._update_installed = False
         self._updating = False
         self._frac = 0.0
         self._songs_cache = None
@@ -1146,26 +1180,32 @@ class Api:
                 timeout=10, headers={"User-Agent": "PanFestival"})
             if r.status_code != 200:
                 return
-            picked = _pick_update(r.json(), APP_VERSION)
+            picked = _pick_update(r.json(), APP_VERSION, _is_installed())
             if picked:
                 self._update_version, self._update_url = picked
+                self._update_installed = _is_installed()
                 if self._update_url:
                     self._js("pfUpdatePrompt", self._update_version)
         except Exception:
             pass
 
     def _do_update(self):
-        """Download the new exe, then hand the swap to a detached .bat:
-        a running exe can't overwrite itself, so the helper retries
-        the copy until this process has exited, relaunches the app,
-        and deletes itself."""
+        """Portable copies: download the new exe, then hand the swap to
+        a detached .bat — a running exe can't overwrite itself, so the
+        helper retries the copy until this process has exited,
+        relaunches the app, and deletes itself. Installed copies:
+        download PanFestival-Setup.exe and run it (it asks for admin,
+        installs over the top, and offers to relaunch), then exit so
+        no file is locked."""
         import subprocess
 
         try:
             import requests
 
-            tmp = (Path(tempfile.gettempdir())
-                   / f"PanFestival-{self._update_version}.exe")
+            fname = (f"PanFestival-Setup-{self._update_version}.exe"
+                     if self._update_installed
+                     else f"PanFestival-{self._update_version}.exe")
+            tmp = Path(tempfile.gettempdir()) / fname
             with requests.get(self._update_url, stream=True, timeout=30,
                               headers={"User-Agent": "PanFestival"}) as r:
                 r.raise_for_status()
@@ -1183,6 +1223,15 @@ class Api:
             if tmp.stat().st_size < 1_000_000:
                 raise ValueError("downloaded file too small to be the app")
             self._js("pfUpdateProgress", 100)
+            if self._update_installed:
+                subprocess.Popen(
+                    [str(tmp), "/CLOSEAPPLICATIONS"],
+                    creationflags=0x08000000 | 0x00000008,
+                    close_fds=True)
+                time.sleep(0.6)
+                if self._window is not None:
+                    self._window.destroy()
+                os._exit(0)
             target = Path(sys.executable)
             helper = Path(tempfile.gettempdir()) / "panfestival-update.bat"
             helper.write_text(
@@ -1350,7 +1399,7 @@ class Api:
         if pro_arg == "none" and tap_arg == "none":
             return "Tick at least one entry type first."
 
-        base = resource_dir()
+        base = tools_dir()
         blurl = base / "blurlconvert.exe"
         if not blurl.exists():
             blurl = Path(__file__).resolve().parent / "blurlconvert.exe"
