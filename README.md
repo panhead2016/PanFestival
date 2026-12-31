@@ -4,11 +4,23 @@
 
 PanFestival turns Fortnite Festival Jam Tracks into ready-to-play song folders for the rhythm games you already use. Pick a library folder, tick which charts you want, click Convert. Songs already in your library are skipped, so just re-run it whenever new Jam Tracks drop.
 
-![PanFestival](panfestival_logo.png)
+<img src="panfestival_pf.png" width="150" alt="PanFestival icon">
+
+## Screenshots
+
+![PanFestival after a finished run](screenshots/main-finished.jpg)
+
+*The full 804-song catalog, converted — live album art up top, everything you just grabbed in the Recently Downloaded rail.*
+
+![PanFestival ready to convert](screenshots/ready.jpg)
+
+*Ready when you are: tick your Pro and Tap parts, choose an output folder, hit Convert.*
 
 ## Download
 
 Grab `PanFestival.exe` from the [latest release](../../releases/latest) and run it. It's a single self-contained file — no install, no Python, nothing else to set up.
+
+**Auto-update:** starting with v1.0.1, PanFestival checks GitHub on launch and offers new versions right in the app — download, restart, done.
 
 > **Windows SmartScreen:** the EXE isn't code-signed, so Windows may warn the first time you run it. Click **More info → Run anyway**. That's normal for small indie tools like this one.
 
@@ -29,7 +41,7 @@ Tap charts need [STSuite](https://github.com/iamjrmh/STSuite), the free Stage To
 
 ## Good to know
 
-- **Chart-only songs:** a brand-new Jam Track occasionally converts without audio if the community audio archive doesn't have it yet. Re-running PanFestival later fills the audio in automatically — nothing to redo by hand.
+- **Brand-new songs:** if a Jam Track is too new for the community audio archive, PanFestival automatically falls back to the FNFestivaltoRB packages and splits the audio using the channel layout declared inside the package — so new songs usually convert with full audio right away. In the rare case one still lands chart-only, re-running PanFestival later fills the audio in automatically — nothing to redo by hand.
 - **Re-running is safe.** Finished songs are skipped; if you tick new entry types later, PanFestival backfills just the missing entries for songs you already have.
 - **What's inside the EXE:** PanFestival bundles `ffmpeg` and the community tool `blurlconvert` so everything works out of the box with no console windows popping up. The converter is based on the fest2ch pipeline; all charts are credited to Epic Games in each `song.ini`.
 
@@ -38,6 +50,7 @@ Tap charts need [STSuite](https://github.com/iamjrmh/STSuite), the free Stage To
 - Charts: Epic Games (Fortnite Festival)
 - [STSuite](https://github.com/iamjrmh/STSuite) by JURMR
 - Audio archive: the Fortnite blurl community archive
+- Fallback audio packages: [FNFestivaltoRB](https://github.com/FEStoRB/FNFestivaltoRB) by FEStoRB
 
 ---
 
