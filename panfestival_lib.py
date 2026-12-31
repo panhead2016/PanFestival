@@ -49,10 +49,13 @@ def sanitize_folder_name(name: str, max_len: int = 140) -> str:
     return (name[:max_len].rstrip(" .") or "Unknown Song")
 
 
-def download_file(url: str, out_path: Path, timeout: int = 60) -> None:
+def download_file(url: str, out_path: Path, timeout: int = 60,
+                  progress_tag: Optional[str] = None) -> None:
     """
     Downloads to a .part file first, then renames on success.
     This prevents corrupt/partial files from tricking the script later.
+    With progress_tag set, prints [[PF_DL]] <tag> <frac> lines as bytes
+    arrive (used by the GUI for the master.blurl download, the long one).
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = out_path.with_suffix(out_path.suffix + ".part")
@@ -60,10 +63,19 @@ def download_file(url: str, out_path: Path, timeout: int = 60) -> None:
     try:
         with requests.get(url, stream=True, timeout=timeout) as r:
             r.raise_for_status()
+            total = int(r.headers.get("Content-Length") or 0)
+            got = 0
+            last_frac = -1.0
             with open(temp_path, "wb") as f:
                 for chunk in r.iter_content(1024 * 256):
                     if chunk:
                         f.write(chunk)
+                        got += len(chunk)
+                        if progress_tag and total:
+                            frac = got / total
+                            if frac - last_frac >= 0.02 or frac >= 1.0:
+                                last_frac = frac
+                                print(f"[[PF_DL]] {progress_tag} {frac:.3f}", flush=True)
         # this should be reanmed ONLY if the download and write were successful
         temp_path.rename(out_path)
     except Exception:
@@ -748,6 +760,9 @@ def main():
                     tqdm.write("  Downloading album art -> album.jpg")
                     download_file(art_url, art_path)
 
+            if args.progress:
+                print("[[PF_STEP]] 0.06", flush=True)
+
             # MIDI
             dat_url = track.get("mu")
             if not dat_url:
@@ -758,14 +773,23 @@ def main():
                 tqdm.write(f"  Downloading MIDI DAT -> {dat_path.name}")
                 download_file(dat_url, dat_path)
 
+            if args.progress:
+                print("[[PF_STEP]] 0.16", flush=True)
+
             mid_path = dat_path.with_suffix(".mid")
             if not mid_path.exists():
                 tqdm.write("  Decrypting DAT -> MID natively")
                 mid_path = decrypt_dat_to_mid(dat_path)
 
+            if args.progress:
+                print("[[PF_STEP]] 0.26", flush=True)
+
             if not (song_dir / "notes.mid").exists() or (args.stsuite and not _marker_ok(song_dir)):
                 tqdm.write("  Fixing MIDI -> notes.mid")
                 fix_midi(mid_path, song_dir / "notes.mid", pad=args.pad, pad_guitar=args.pad_guitar, stsuite=args.stsuite, pro=args.stsuite, pro_parts=pro_wanted)
+
+            if args.progress:
+                print("[[PF_STEP]] 0.36", flush=True)
 
             extra_dirs = []
             if args.stsuite:
@@ -803,14 +827,24 @@ def main():
             # will safely redownload it now.
             if not master_blurl.exists():
                 tqdm.write(f"  Downloading master.blurl via VUID {vuid}")
-                download_file(akamai_url, master_blurl)
+                download_file(akamai_url, master_blurl,
+                              progress_tag="blurl" if args.progress else None)
+
+            if args.progress:
+                print("[[PF_STEP]] 0.72", flush=True)
 
             tqdm.write("  Running blurlconvert.exe")
             run_blurlconvert(args.blurl_exe, song_dir)
 
+            if args.progress:
+                print("[[PF_STEP]] 0.86", flush=True)
+
             audio_out = find_audio(song_dir)
             tqdm.write("  Splitting 10ch audio -> stems (ffmpeg)")
             split_10ch(audio_out, song_dir, q=args.oggq)
+
+            if args.progress:
+                print("[[PF_STEP]] 0.97", flush=True)
             if extra_dirs:
                 copy_stems_into(song_dir, extra_dirs)
 
