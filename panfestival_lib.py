@@ -6,21 +6,28 @@ This tool allows you to export Fortnite Festival songs into Clone Hero / YARG / 
 """
 
 import argparse
+import base64
+import hashlib
+import json
+import math
+import posixpath
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import requests
 import mido
 from tqdm import tqdm
 
-# When bundled into a windowed EXE, keep child tools (blurlconvert, ffmpeg)
+# When bundled into a windowed EXE, keep child tools (ffmpeg)
 # from flashing console windows.
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -498,64 +505,361 @@ def write_song_ini(song_dir: Path, title: str, artist: str, year: str, diffs: Di
     (song_dir / "song.ini").write_text(ini, encoding="utf-8")
     write_festival_icon(song_dir)
 
-# blurlconvert + audio
+# --- Pure-Python AES (decrypt only) --------------------------------------
+# Needed for exactly one job: unwrapping the 16-byte blurl content key
+# from keys.bin (AES-ECB). The media itself is decrypted by ffmpeg.
+# Tables are generated from the GF(2^8) definitions instead of pasted,
+# so there is nothing to transcribe wrong. Verified against the FIPS-197
+# AES-128/192/256 test vectors on 2026-12-31.
 
-def run_blurlconvert(exe: Path, song_dir: Path) -> None:
-    """
-    Runs blurlconvert with cwd=exe_dir.
-    Moves the resulting 'master_audio.mp4' from exe_dir to song_dir.
-    """
-    exe_dir = exe.parent
+def _gf_mul(a: int, b: int) -> int:
+    p = 0
+    for _ in range(8):
+        if b & 1:
+            p ^= a
+        hi = a & 0x80
+        a = (a << 1) & 0xFF
+        if hi:
+            a ^= 0x1B
+        b >>= 1
+    return p
+
+
+def _gf_pow(a: int, e: int) -> int:
+    r = 1
+    while e:
+        if e & 1:
+            r = _gf_mul(r, a)
+        a = _gf_mul(a, a)
+        e >>= 1
+    return r
+
+
+def _rotl8(x: int, n: int) -> int:
+    return ((x << n) | (x >> (8 - n))) & 0xFF
+
+
+def _make_sboxes():
+    sbox = [0] * 256
+    for x in range(256):
+        inv = 0 if x == 0 else _gf_pow(x, 254)
+        sbox[x] = (inv ^ _rotl8(inv, 1) ^ _rotl8(inv, 2)
+                   ^ _rotl8(inv, 3) ^ _rotl8(inv, 4) ^ 0x63) & 0xFF
+    inv_sbox = [0] * 256
+    for i, s in enumerate(sbox):
+        inv_sbox[s] = i
+    return sbox, inv_sbox
+
+
+_SBOX, _INV_SBOX = _make_sboxes()
+_RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36,
+         0x6C, 0xD8, 0xAB, 0x4D]
+
+
+def _aes_expand_key(key: bytes):
+    nk = len(key) // 4
+    nr = nk + 6
+    w = [list(key[4 * i:4 * i + 4]) for i in range(nk)]
+    for i in range(nk, 4 * (nr + 1)):
+        temp = list(w[i - 1])
+        if i % nk == 0:
+            temp = [_SBOX[temp[1]] ^ _RCON[i // nk - 1],
+                    _SBOX[temp[2]], _SBOX[temp[3]], _SBOX[temp[0]]]
+        elif nk > 6 and i % nk == 4:
+            temp = [_SBOX[b] for b in temp]
+        w.append([w[i - nk][j] ^ temp[j] for j in range(4)])
+    return w, nr
+
+
+def _aes_decrypt_block(key: bytes, block: bytes) -> bytes:
+    w, nr = _aes_expand_key(bytes(key))
+    s = list(block)  # column-major: s[r + 4*c]
+
+    def add_rk(rnd):
+        for c in range(4):
+            for r in range(4):
+                s[r + 4 * c] ^= w[4 * rnd + c][r]
+
+    def inv_shift():
+        old = list(s)
+        for r in range(4):
+            for c in range(4):
+                s[r + 4 * c] = old[r + 4 * ((c - r) % 4)]
+
+    def inv_sub():
+        for i in range(16):
+            s[i] = _INV_SBOX[s[i]]
+
+    def inv_mix():
+        for c in range(4):
+            i = 4 * c
+            a0, a1, a2, a3 = s[i], s[i + 1], s[i + 2], s[i + 3]
+            s[i] = (_gf_mul(a0, 14) ^ _gf_mul(a1, 11)
+                    ^ _gf_mul(a2, 13) ^ _gf_mul(a3, 9))
+            s[i + 1] = (_gf_mul(a0, 9) ^ _gf_mul(a1, 14)
+                        ^ _gf_mul(a2, 11) ^ _gf_mul(a3, 13))
+            s[i + 2] = (_gf_mul(a0, 13) ^ _gf_mul(a1, 9)
+                        ^ _gf_mul(a2, 14) ^ _gf_mul(a3, 11))
+            s[i + 3] = (_gf_mul(a0, 11) ^ _gf_mul(a1, 13)
+                        ^ _gf_mul(a2, 9) ^ _gf_mul(a3, 14))
+
+    add_rk(nr)
+    for rnd in range(nr - 1, 0, -1):
+        inv_shift()
+        inv_sub()
+        add_rk(rnd)
+        inv_mix()
+    inv_shift()
+    inv_sub()
+    add_rk(0)
+    return bytes(s)
+
+
+def _aes_ecb_decrypt(key: bytes, data: bytes) -> bytes:
+    if len(data) % 16:
+        raise ValueError("ECB input must be a multiple of 16 bytes")
+    return b"".join(_aes_decrypt_block(key, data[i:i + 16])
+                    for i in range(0, len(data), 16))
+
+
+# --- Native blurl decryption (replaces the blurlconvert.exe tool) --------
+# Ported 2026-12-31 from blurlconvert's published Go source, at Dalton's
+# direction: Windows Defender convicts the unsigned third-party exe by
+# hash (WinError 225, then outright quarantine), which stranded every
+# user who doesn't know the Protection-history allow dance. The tool's
+# whole job was: read the .blurl manifest, unwrap the CENC key from
+# keys.bin (MD5 + AES-ECB), download the DASH media and hand it to
+# ffmpeg -decryption_key. PanFestival already ships ffmpeg, so the port
+# is small — and after it, the app bundles no flagged binary at all.
+
+def _parse_blurl_manifest(path: Path) -> Dict[str, Any]:
+    raw = path.read_bytes()
+    return json.loads(zlib.decompress(raw[8:]))
+
+
+def _unwrap_blurl_key(ev_b64: str, keys_bin: Path) -> Optional[bytes]:
+    """Envelope: byte0=1, byte2=nonce length, nonce at [5:5+len], then a
+    16-byte wrapped key. keys.bin is 52-byte records; the record whose
+    MD5(rec[0:4] + nonce) starts with rec[4] holds the unwrapping key
+    (AES-256) at rec[20:52]."""
+    try:
+        ev = base64.b64decode(ev_b64)
+    except Exception:
+        return None
+    if len(ev) < 5 or ev[0] != 1:
+        return None
+    nlen = ev[2]
+    if len(ev) < 5 + nlen + 16:
+        return None
+    nonce = ev[5:5 + nlen]
+    wrapped = ev[5 + nlen:5 + nlen + 16]
+    try:
+        data = keys_bin.read_bytes()
+    except OSError:
+        return None
+    for off in range(0, len(data) - 51, 52):
+        rec = data[off:off + 52]
+        if hashlib.md5(rec[0:4] + nonce).digest()[0] == rec[4]:
+            return _aes_ecb_decrypt(rec[20:52], wrapped)
+    return None
+
+
+def _dedupe_url_path(url: str) -> str:
+    # Port of blurlconvert's RemoveDuplicateUUIDPath: drop repeated
+    # non-empty path segments (the CDN sometimes doubles the UUID dir).
+    parts = urlsplit(url)
+    seen = set()
+    kept = []
+    for seg in parts.path.split("/"):
+        if seg and seg in seen:
+            continue
+        if seg:
+            seen.add(seg)
+        kept.append(seg)
+    return parts._replace(path="/".join(kept)).geturl()
+
+
+def _url_base(url: str) -> str:
+    parts = urlsplit(url)
+    base = posixpath.dirname(parts.path)
+    if base == "/":
+        base = ""
+    return f"{parts.scheme}://{parts.netloc}{base}/"
+
+
+def _mpd_children(el, name):
+    return [c for c in el if c.tag.rsplit("}", 1)[-1] == name]
+
+
+def _mpd_child(el, name):
+    for c in el:
+        if c.tag.rsplit("}", 1)[-1] == name:
+            return c
+    return None
+
+
+def _parse_mpd(text: str):
+    # Epic's MPDs play fast and loose with XML namespaces (empty
+    # xmlns:xsi="" undeclarations, prefixed attributes) that expat
+    # refuses but Go's lax parser tolerated. The walk below is
+    # local-name based, so strip ALL namespace machinery first:
+    # xmlns declarations, prefixed attributes, and tag prefixes.
+    text = re.sub(r'\sxmlns(:\w+)?="[^"]*"', "", text)
+    text = re.sub(r'\s\w+:\w+="[^"]*"', "", text)
+    text = re.sub(r"<(/?)\w+:", r"<\1", text)
+    root = ET.fromstring(text)
+    duration = root.get("mediaPresentationDuration", "")
+    period = _mpd_child(root, "Period")
+    sets = []
+    if period is not None:
+        for aset in _mpd_children(period, "AdaptationSet"):
+            set_st = _mpd_child(aset, "SegmentTemplate")
+            reps = []
+            for rep in _mpd_children(aset, "Representation"):
+                st = _mpd_child(rep, "SegmentTemplate")
+                if st is None:
+                    st = set_st
+                base_el = _mpd_child(rep, "BaseURL")
+                try:
+                    bw = int(rep.get("bandwidth", "0"))
+                except ValueError:
+                    bw = 0
+                reps.append({
+                    "id": rep.get("id", ""),
+                    "bandwidth": bw,
+                    "base_url": ((base_el.text or "").strip()
+                                 if base_el is not None else ""),
+                    "seg_duration": (st.get("duration", "")
+                                     if st is not None else ""),
+                    "seg_timescale": (st.get("timescale", "")
+                                      if st is not None else ""),
+                    "seg_init": (st.get("initialization", "")
+                                 if st is not None else ""),
+                })
+            sets.append({"content_type": aset.get("contentType", ""),
+                         "reps": reps})
+    return duration, sets
+
+
+def _iso_duration_seconds(text: str) -> float:
+    # MPD durations look like PT0H3M33.600S.
+    m = re.fullmatch(
+        r"PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?",
+        (text or "").strip())
+    if not m:
+        return 0.0
+    h, mi, s = (float(g) if g else 0.0 for g in m.groups())
+    return h * 3600 + mi * 60 + s
+
+
+def _ffmpeg_decrypt_copy(src: Path, dst: Path,
+                         key: Optional[bytes]) -> None:
+    cmd = ["ffmpeg"]
+    if key:
+        cmd += ["-decryption_key", key.hex()]
+    cmd += ["-i", str(src), "-c", "copy", "-y", str(dst)]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+
+
+def produce_master_audio(song_dir: Path, keys_bin: Path,
+                         progress: bool = False) -> None:
+    """Native replacement for the blurlconvert.exe subprocess: turns
+    song_dir/master.blurl into song_dir/master_audio.mp4 (decrypted)."""
     master_blurl = song_dir / "master.blurl"
-
-    # Clean slate in exe dir
-    generated_audio = exe_dir / "master_audio.mp4"
-    if generated_audio.exists():
-        generated_audio.unlink()
-
     if not master_blurl.exists():
         raise FileNotFoundError(f"master.blurl not found in {song_dir}")
+    manifest = _parse_blurl_manifest(master_blurl)
+    playlists = manifest.get("playlists") or []
+    if not playlists:
+        raise RuntimeError("blurl manifest has no playlists")
+    media_page = str(playlists[0].get("url", ""))
+    if not media_page:
+        raise RuntimeError("blurl manifest playlist has no URL")
 
-    # Run the tool. Defender sometimes swats the launch itself
-    # (WinError 225 — a heuristic false positive on this unsigned
-    # community tool): wait for the scan to let go and retry before
-    # giving up, and if it never lets go, say so in plain English.
-    cmd = [str(exe), str(master_blurl.resolve()), str(master_blurl.resolve())]
-    p = None
-    for attempt in range(3):
+    key = None
+    ev = manifest.get("ev")
+    if ev:
+        key = _unwrap_blurl_key(str(ev), keys_bin)
+        if key is None:
+            raise RuntimeError(
+                "could not unwrap the blurl key from keys.bin")
+
+    mpd_url = _dedupe_url_path(media_page)
+    duration, sets = _parse_mpd(download_text(mpd_url))
+    if not sets or not sets[0]["reps"]:
+        raise RuntimeError("blurl MPD has no representations")
+    base = _url_base(mpd_url)
+    out = song_dir / "master_audio.mp4"
+
+    if sets[0]["reps"][0]["seg_duration"] == "":
+        # Single-file DASH (how current Festival audio ships): grab the
+        # highest-bandwidth representation whole, let ffmpeg decrypt it.
+        best = None
+        for rep in sets[0]["reps"]:
+            if rep["base_url"] and (best is None
+                                    or rep["bandwidth"] > best["bandwidth"]):
+                best = rep
+        if best is None:
+            raise RuntimeError(
+                "blurl MPD has no downloadable representation")
+        tmp = song_dir / "master_single.mp4"
         try:
-            p = subprocess.run(cmd, cwd=str(exe_dir), text=True,
-                               capture_output=True,
-                               creationflags=CREATE_NO_WINDOW)
-            break
-        except OSError as e:
-            if getattr(e, "winerror", None) != 225:
-                raise
-            if attempt == 2:
-                raise RuntimeError(
-                    "Windows Defender blocked blurlconvert.exe "
-                    "(WinError 225). That is a false positive — "
-                    "blurlconvert is the unsigned community tool that "
-                    "decrypts Festival audio. Allow it in Windows "
-                    "Security > Virus & threat protection > Protection "
-                    "history, then run again.") from e
-            time.sleep(2)
-
-    out = (p.stdout or "").strip()
-    err = (p.stderr or "").strip()
-
-    if out: tqdm.write(out)
-    if err: tqdm.write(err)
-
-    if p.returncode != 0:
-        raise RuntimeError(f"blurlconvert exited with {p.returncode}")
-
-    # Move file
-    target_audio = song_dir / "master_audio.mp4"
-    if generated_audio.exists():
-        shutil.move(str(generated_audio), str(target_audio))
+            download_file(base + best["base_url"], tmp,
+                          progress_tag="blurl" if progress else None)
+            _ffmpeg_decrypt_copy(tmp, out, key)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
     else:
-        raise RuntimeError("blurlconvert ran but 'master_audio.mp4' was not created.")
+        # Segmented DASH (older manifests): concatenate init + segments
+        # in index order, then decrypt the assembled file the same way.
+        # (blurlconvert merged a video set in when one existed;
+        # PanFestival is audio-only, so the audio set is all we take.)
+        aset = next((s for s in sets if s["content_type"] == "audio"),
+                    sets[0])
+        rep = aset["reps"][0]
+        seg_dur = int(rep["seg_duration"] or "0")
+        timescale = int(rep["seg_timescale"] or "1")
+        total = _iso_duration_seconds(duration)
+        count = (math.ceil(total / (seg_dur / timescale))
+                 if seg_dur else 0)
+        if count <= 0:
+            raise RuntimeError("blurl MPD duration/segments are invalid")
+        init_name = rep["seg_init"].replace("$RepresentationID$",
+                                             rep["id"])
+        if init_name == "init_0.mp4":
+            def seg_name(i):
+                return f"segment_0_{i}.m4s"
+        else:
+            stem = init_name
+            if stem.startswith("init_"):
+                stem = stem[5:]
+            stem = stem.replace(f"_{rep['id']}.mp4", "")
+
+            def seg_name(i):
+                return f"segment_{stem}_{rep['id']}_{i}.m4s"
+        parts_dir = song_dir / "_blurl_parts"
+        assembled = song_dir / "_blurl_assembled.mp4"
+        try:
+            download_file(base + init_name, parts_dir / init_name)
+            with open(assembled, "wb") as out_f:
+                with open(parts_dir / init_name, "rb") as init_f:
+                    shutil.copyfileobj(init_f, out_f)
+                for i in range(1, count + 1):
+                    seg_path = parts_dir / seg_name(i)
+                    download_file(base + seg_name(i), seg_path)
+                    with open(seg_path, "rb") as seg_f:
+                        shutil.copyfileobj(seg_f, out_f)
+            _ffmpeg_decrypt_copy(assembled, out, key)
+        finally:
+            if assembled.exists():
+                assembled.unlink()
+            if parts_dir.exists():
+                shutil.rmtree(parts_dir, ignore_errors=True)
+    if not out.exists():
+        raise RuntimeError(
+            "blurl decryption ran but 'master_audio.mp4' was not created.")
 
 
 def find_audio(song_dir: Path) -> Path:
@@ -962,7 +1266,11 @@ def is_song_complete(song_dir: Path) -> bool:
 
 def main():
     ap = argparse.ArgumentParser(description="Export Fortnite Festival -> Clone Hero/YARG folders")
-    ap.add_argument("--blurl-exe", required=True, type=Path, help="Path to blurlconvert.exe")
+    ap.add_argument("--blurl-exe", type=Path, default=None,
+                    help="Legacy: blurlconvert.exe path (unused since the "
+                         "native port; only its folder still locates keys.bin)")
+    ap.add_argument("--keys-bin", type=Path, default=None,
+                    help="Path to keys.bin (blurl key store)")
     ap.add_argument("--out", type=Path, default=Path("FestivalExport"))
     ap.add_argument("--limit", type=int, default=0, help="Process only N songs (0 = all)")
     ap.add_argument("--skip-audio", action="store_true", help="Only do MIDI/song.ini (no audio)")
@@ -986,7 +1294,12 @@ def main():
                     help="Only convert the songs whose feed keys are listed in this file (one per line)")
     args = ap.parse_args()
 
-    args.blurl_exe = args.blurl_exe.resolve()
+    if args.keys_bin is not None:
+        args.keys_bin = args.keys_bin.resolve()
+    elif args.blurl_exe is not None:
+        args.keys_bin = (args.blurl_exe.resolve().parent / "keys.bin")
+    else:
+        args.keys_bin = Path("keys.bin").resolve()
     args.out = args.out.resolve()
     # Library layout: Pro entries live directly in --out (no label).
     # Each selected Tap part gets a sibling root named
@@ -1251,8 +1564,9 @@ def main():
             if args.progress:
                 print("[[PF_STEP]] 0.72", flush=True)
 
-            tqdm.write("  Running blurlconvert.exe")
-            run_blurlconvert(args.blurl_exe, song_dir)
+            tqdm.write("  Decrypting blurl audio (built-in)")
+            produce_master_audio(song_dir, args.keys_bin,
+                                 progress=args.progress)
 
             if args.progress:
                 print("[[PF_STEP]] 0.86", flush=True)
