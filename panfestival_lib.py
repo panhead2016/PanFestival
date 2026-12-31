@@ -222,6 +222,9 @@ def midi_has_pad_guitar(path: Path) -> bool:
 
 STSUITE_CHARTER = "Epic Games"
 DONE_MARKER = "panfestival.done"
+
+# Set to True by a host GUI to stop the run cleanly between songs.
+CANCEL_REQUESTED = False
 # Tap entries (the pad charts): one entry per part, built with the
 # STSuite layout — the part's pad chart in the PAD GUITAR slot, plastic
 # charts in the PART slots. Each part gets its own library root named
@@ -575,6 +578,8 @@ def main():
                     help="Keep master.blurl + master_audio.mp4 (and decrypted .mid/.dat)")
     ap.add_argument("--progress", action="store_true",
                     help="Print [[PF_PROGRESS]] done/total lines for a GUI progress bar")
+    ap.add_argument("--only-file", type=Path, default=None,
+                    help="Only convert the songs whose feed keys are listed in this file (one per line)")
     args = ap.parse_args()
 
     args.blurl_exe = args.blurl_exe.resolve()
@@ -644,6 +649,11 @@ def main():
     data = requests.get(SPARK_TRACKS_URL, timeout=60).json()
 
     all_entries = list(iter_track_entries(data))
+    if args.only_file is not None:
+        wanted = {ln.strip() for ln in
+                  args.only_file.read_text(encoding="utf-8").splitlines() if ln.strip()}
+        all_entries = [e for e in all_entries if e[0] in wanted]
+        print(f"Song picker: converting {len(all_entries)} selected song(s).")
     if args.limit and args.limit > 0:
         all_entries = all_entries[:args.limit]
 
@@ -653,6 +663,10 @@ def main():
     pbar = tqdm(all_entries, unit="song")
 
     for song_idx, (song_key, track) in enumerate(pbar):
+        if CANCEL_REQUESTED:
+            tqdm.write("— Cancel requested — stopping here. "
+                       "Everything finished so far stays in your library.")
+            break
         if args.progress:
             print(f"[[PF_PROGRESS]] {song_idx}/{len(all_entries)}", flush=True)
         artist = first_str(track, ("an", "artist", "artistName", "artist_name", "ar"))
