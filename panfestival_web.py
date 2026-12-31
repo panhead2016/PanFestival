@@ -86,7 +86,6 @@ def _is_installed() -> bool:
         return False
 
 STSUITE_API = "https://api.github.com/repos/iamjrmh/STSuite/releases/latest"
-PLACEHOLDER = "Choose where to save the songs!"
 
 HTML = r"""<!DOCTYPE html>
 <html lang="en">
@@ -475,7 +474,7 @@ HTML = r"""<!DOCTYPE html>
 
   <div class="librow">
     <span class="liblabel">OUTPUT FOLDER</span>
-    <input type="text" id="out" placeholder="Choose where to save the songs!">
+    <input type="text" id="out">
     <button class="btn-secondary" id="browse">Browse…</button>
   </div>
 
@@ -1484,8 +1483,8 @@ class Api:
         if self._running:
             return None
         out = (out or "").strip()
-        if not out or out == PLACEHOLDER:
-            return "Choose where to save the songs first."
+        if not out:
+            return "Choose an output folder first."
         if pro_arg == "none" and tap_arg == "none":
             return "Tick at least one entry type first."
 
