@@ -39,13 +39,15 @@ Tap charts need [STSuite](https://github.com/iamjrmh/STSuite), the free Stage To
 
 - **Brand-new songs:** if a Jam Track is too new for the community audio archive, PanFestival automatically falls back to the FNFestivaltoRB packages and splits the audio using the channel layout declared inside the package — so new songs usually convert with full audio right away. In the rare case one still lands chart-only, re-running PanFestival later fills the audio in automatically — nothing to redo by hand.
 - **Re-running is safe.** Finished songs are skipped; if you tick new entry types later, PanFestival backfills just the missing entries for songs you already have.
-- **What's inside the EXE:** PanFestival bundles `ffmpeg` and the community tool `blurlconvert` so everything works out of the box with no console windows popping up. The converter is based on the fest2ch pipeline; all charts are credited to Epic Games in each `song.ini`.
+- **What's inside the EXE:** PanFestival bundles `ffmpeg`; everything else — including the blurl audio decryption — is built into PanFestival itself, so it all works out of the box with no console windows popping up. The converter is based on the fest2ch pipeline; all charts are credited to Epic Games in each `song.ini`.
+- **Windows Defender:** older builds bundled a third-party tool that Defender false-flagged as a virus (WinError 225). That tool is gone in v1.0.2 — the decryption is native now, so there's nothing to allow or exclude. (The EXE is still unsigned, so SmartScreen may still ask once on first run: **More info → Run anyway**.)
 
 ## Credits
 
 - Charts: Epic Games (Fortnite Festival)
 - [STSuite](https://github.com/iamjrmh/STSuite) by JURMR
 - Audio archive: the Fortnite blurl community archive
+- blurl format/decryption research: the blurlconvert project (its method is ported natively into PanFestival as of v1.0.2)
 - Fallback audio packages: [FNFestivaltoRB](https://github.com/FEStoRB/FNFestivaltoRB) by FEStoRB
 
 ---
