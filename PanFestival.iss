@@ -46,16 +46,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
-[Dirs]
-; blurlconvert writes its master_audio.mp4 next to itself while it
-; works, so the tools folder must stay writable after an admin
-; install. Only this subfolder gets the grant — the app itself and
-; everything else in {app} stays locked down as usual.
-Name: "{app}\tools"; Permissions: users-modify
-
 [Files]
+; Since the native blurl port (1.0.2), the tools folder holds only
+; ffmpeg.exe + keys.bin and is only ever read from — decryption writes
+; into the song folder — so no writable-folder grant is needed here.
 Source: "dist\PanFestival.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "blurlconvert.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "ffmpeg.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "keys.bin"; DestDir: "{app}\tools"; Flags: ignoreversion
 
