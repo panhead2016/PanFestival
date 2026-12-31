@@ -572,7 +572,7 @@ HTML = r"""<!DOCTYPE html>
       <div id="pane-about" class="hidden">
         <div class="wordmark about-brand">Pan<span>Festival</span></div>
         <div class="update-text">Version <span id="about-ver"></span> · Panhead Industries</div>
-        <div class="update-text about-blurb">Turns Fortnite Festival Jam Tracks into ready-to-play songs for Clone Hero, YARG and Stage Tour — charts, stems, artwork and all.<br><br>Forged in Tennessee by one guy and his dog, out of love, spite, and an almost unreasonable attention to folder names.</div>
+        <div class="update-text about-blurb">Turns Fortnite Festival Jam Tracks into ready-to-play songs for Clone Hero, YARG and Stage Tour — charts, stems, artwork and all.<br><br>Forged in Tennessee by one guy, out of love, spite, and an almost unreasonable attention to folder names.</div>
         <div class="update-btns">
           <button class="update-btn primary" id="upd-check">Check for updates</button>
         </div>
