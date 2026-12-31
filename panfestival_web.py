@@ -331,7 +331,7 @@ HTML = r"""<!DOCTYPE html>
     align-items:center; justify-content:center;
     background:rgba(8,3,18,.74);}
   #settings.hidden{display:none;}
-  .settings-card{width:min(540px,94vw); text-align:left;}
+  .update-card.settings-card{width:min(540px,94vw); text-align:left;}
   .set-tabs{display:flex; gap:8px; align-items:center; margin-bottom:16px;}
   .set-tab{padding:8px 16px; border-radius:99px; cursor:pointer;
     border:1px solid var(--border); background:transparent;
@@ -342,8 +342,9 @@ HTML = r"""<!DOCTYPE html>
   #pane-settings.hidden{display:none;}
   #pane-about.hidden{display:none;}
   #pane-about{text-align:center;}
-  .set-row{display:flex; gap:14px; align-items:center;
+  .set-row{display:flex; gap:18px; align-items:center;
     justify-content:space-between;}
+  .set-info{flex:1; min-width:0;}
   .set-name{font-weight:700; font-size:15px;}
   .set-desc{color:var(--muted); font-size:13px; margin-top:4px;
     line-height:1.45;}
@@ -877,9 +878,11 @@ HTML = r"""<!DOCTYPE html>
   // remembered. Resolves "inside" / "parent", or null on Cancel.
   let tapAskResolve = null;
   let tapAskSettings = false;  // dialog opened from the footer, not Convert
-  function pfTapState(){
-    let saved = null;
-    try{ saved = localStorage.getItem("pfTapLayout"); }catch(e){}
+  async function pfTapState(known){
+    let saved = known || "";
+    if (!known){
+      try{ saved = await window.pywebview.api.get_tap_layout(); }catch(e){}
+    }
     const label = saved === "inside" ? "inside output folder"
       : saved === "parent" ? "parent folder" : "ask each time";
     document.getElementById("tapask-state").textContent = label;
@@ -894,29 +897,31 @@ HTML = r"""<!DOCTYPE html>
   }
   function tapAskDone(choice){
     document.getElementById("tapask").classList.add("hidden");
+    let saved = false;
     if (choice){
       // From Settings this IS the saved setting; from Convert it only
       // sticks when "Remember my choice" was ticked.
       if (tapAskSettings || document.getElementById("tapask-remember").checked){
-        try{ localStorage.setItem("pfTapLayout", choice); }catch(e){}
+        try{ window.pywebview.api.set_tap_layout(choice); }catch(e){}
+        saved = true;
       }
     }
-    pfTapState();
+    pfTapState(saved ? choice : undefined);
     if (tapAskResolve){ const r = tapAskResolve; tapAskResolve = null; r(choice); }
   }
   document.getElementById("tapask-inside").addEventListener("click", () => tapAskDone("inside"));
   document.getElementById("tapask-parent").addEventListener("click", () => tapAskDone("parent"));
   document.getElementById("tapask-cancel").addEventListener("click", () => tapAskDone(null));
   document.getElementById("tapask-each").addEventListener("click", () => {
-    try{ localStorage.removeItem("pfTapLayout"); }catch(e){}
+    try{ window.pywebview.api.set_tap_layout(""); }catch(e){}
     tapAskDone(null);
   });
   document.getElementById("tapask-change").addEventListener("click", () => tapAskShow(true));
   async function tapLayout(){
     const n = PARTS.filter(p => document.getElementById("tap-"+p).checked).length;
     if (n < 2) return "inside";
-    let saved = null;
-    try{ saved = localStorage.getItem("pfTapLayout"); }catch(e){}
+    let saved = "";
+    try{ saved = await window.pywebview.api.get_tap_layout(); }catch(e){}
     if (saved === "inside" || saved === "parent") return saved;
     document.getElementById("tapask-remember").checked = false;
     tapAskShow(false);
@@ -934,6 +939,7 @@ HTML = r"""<!DOCTYPE html>
   }
   document.getElementById("set-open").addEventListener("click", () => {
     setTab("settings");
+    pfTapState();
     document.getElementById("settings").classList.remove("hidden");
   });
   document.getElementById("set-close").addEventListener("click", () => {
@@ -1576,6 +1582,38 @@ class Api:
         songs.sort(key=lambda s: (s["artist"].lower(), s["title"].lower()))
         self._songs_cache = songs
         return songs
+
+    # ---------- remembered Tap-folder placement ----------
+    # Kept in %APPDATA%\PanFestival\settings.json — the page's
+    # localStorage does not persist under WebView2's hosted origin, so
+    # the Python side owns this preference.
+    def _settings_path(self) -> Path:
+        base = Path(os.environ.get("APPDATA") or Path.home())
+        return base / "PanFestival" / "settings.json"
+
+    def get_tap_layout(self):
+        try:
+            data = json.loads(self._settings_path().read_text(encoding="utf-8"))
+            v = data.get("tap_layout")
+            return v if v in ("inside", "parent") else ""
+        except Exception:
+            return ""
+
+    def set_tap_layout(self, value):
+        try:
+            p = self._settings_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            data = {}
+            if p.exists():
+                data = json.loads(p.read_text(encoding="utf-8"))
+            if value in ("inside", "parent"):
+                data["tap_layout"] = value
+            else:
+                data.pop("tap_layout", None)
+            p.write_text(json.dumps(data), encoding="utf-8")
+        except Exception:
+            pass
+        return True
 
     def start_convert(self, out: str, pro_arg: str, tap_arg: str,
                       tap_layout: str = "inside"):
