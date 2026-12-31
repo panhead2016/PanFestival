@@ -1271,6 +1271,11 @@ def main():
                          "native port; only its folder still locates keys.bin)")
     ap.add_argument("--keys-bin", type=Path, default=None,
                     help="Path to keys.bin (blurl key store)")
+    ap.add_argument("--tap-layout", choices=("inside", "parent"),
+                    default="inside",
+                    help="Where multi-part Tap library folders go: "
+                         "inside the --out folder, or beside it in the "
+                         "parent folder (the pre-1.0.2 behavior)")
     ap.add_argument("--out", type=Path, default=Path("FestivalExport"))
     ap.add_argument("--limit", type=int, default=0, help="Process only N songs (0 = all)")
     ap.add_argument("--skip-audio", action="store_true", help="Only do MIDI/song.ini (no audio)")
@@ -1302,12 +1307,14 @@ def main():
         args.keys_bin = Path("keys.bin").resolve()
     args.out = args.out.resolve()
     # Library layout: Pro entries live directly in --out (no label).
-    # Each selected Tap part gets a sibling root named
-    # "Fortnite Festival - Tap <Part>" beside the --out folder — a fixed
-    # name, never inherited from the --out folder's own name (Dalton,
-    # 2026-12-31: a library called "Fortnite Festival (Arcade - Guitar)"
-    # produced siblings like "Fortnite Festival (Arcade - Guitar) - Tap
-    # Bass", which he did not want).
+    # Each selected Tap part gets its own root named
+    # "Fortnite Festival - Tap <Part>" — a fixed name, never inherited
+    # from the --out folder's own name (Dalton, 2026-12-31: a library
+    # called "Fortnite Festival (Arcade - Guitar)" produced siblings
+    # like "Fortnite Festival (Arcade - Guitar) - Tap Bass", which he
+    # did not want). The roots go inside --out by default; --tap-layout
+    # parent restores the old beside-the-folder placement. The GUI asks
+    # the user which they want (and can remember the answer).
 
     def _parse_parts(spec):
         if spec.strip().lower() in ("", "none"):
@@ -1317,11 +1324,15 @@ def main():
     pro_wanted = _parse_parts(args.pro)
     tap_wanted = _parse_parts(args.tap)
     selected_taps = tuple(x for x in TAP_PARTS if x[1].lower() in tap_wanted)
-    # A single selected Tap part shares the library folder itself; two or
-    # more each get a sibling root "Fortnite Festival - Tap <Part>".
+    # A single selected Tap part shares the library folder itself; two
+    # or more each get their own "Fortnite Festival - Tap <Part>" root,
+    # placed per --tap-layout.
     single_tap = len(selected_taps) == 1
     if single_tap:
         tap_roots = {part: args.out for _src, part in selected_taps}
+    elif args.tap_layout == "inside":
+        tap_roots = {part: (args.out / f"Fortnite Festival - Tap {part}").resolve()
+                     for _src, part in selected_taps}
     else:
         tap_roots = {part: (args.out.parent / f"Fortnite Festival - Tap {part}").resolve()
                      for _src, part in selected_taps}
@@ -1329,9 +1340,13 @@ def main():
 
     # The done-marker records the exact selection a song was converted
     # with, so changing the ticks re-does the chart side (never audio).
-    marker_text = "pro={};tap={}\n".format(
+    # The Tap layout is in there too: switching where the Tap folders
+    # live re-runs the (audio-free) refresh so the copies land in the
+    # new roots instead of the songs just being skipped.
+    marker_text = "pro={};tap={};layout={}\n".format(
         ",".join(sorted(pro_wanted)) or "none",
-        ",".join(sorted(tap_wanted)) or "none")
+        ",".join(sorted(tap_wanted)) or "none",
+        args.tap_layout)
 
     def _marker_ok(song_dir):
         try:
