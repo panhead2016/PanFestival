@@ -573,6 +573,8 @@ def main():
     ap.add_argument("--oggq", default="6", help="Vorbis quality 0-10 (default 6)")
     ap.add_argument("--keep-intermediates", action="store_true",
                     help="Keep master.blurl + master_audio.mp4 (and decrypted .mid/.dat)")
+    ap.add_argument("--progress", action="store_true",
+                    help="Print [[PF_PROGRESS]] done/total lines for a GUI progress bar")
     args = ap.parse_args()
 
     args.blurl_exe = args.blurl_exe.resolve()
@@ -650,7 +652,9 @@ def main():
 
     pbar = tqdm(all_entries, unit="song")
 
-    for song_key, track in pbar:
+    for song_idx, (song_key, track) in enumerate(pbar):
+        if args.progress:
+            print(f"[[PF_PROGRESS]] {song_idx}/{len(all_entries)}", flush=True)
         artist = first_str(track, ("an", "artist", "artistName", "artist_name", "ar"))
         title  = first_str(track, ("tt", "title", "name", "sn"))
         if not title:
@@ -805,6 +809,8 @@ def main():
             failures += 1
             tqdm.write(f"FAILED: {e}")
 
+    if args.progress:
+        print(f"[[PF_PROGRESS]] {len(all_entries)}/{len(all_entries)}", flush=True)
     print(f"\nDone. Processed: {len(all_entries)}, Skipped: {skipped}, Failures: {failures}")
     print(f"Output: {args.out}")
 
