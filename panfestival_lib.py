@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
 from urllib.parse import quote
@@ -515,10 +516,30 @@ def run_blurlconvert(exe: Path, song_dir: Path) -> None:
     if not master_blurl.exists():
         raise FileNotFoundError(f"master.blurl not found in {song_dir}")
 
-    # Run the tool
+    # Run the tool. Defender sometimes swats the launch itself
+    # (WinError 225 — a heuristic false positive on this unsigned
+    # community tool): wait for the scan to let go and retry before
+    # giving up, and if it never lets go, say so in plain English.
     cmd = [str(exe), str(master_blurl.resolve()), str(master_blurl.resolve())]
-    p = subprocess.run(cmd, cwd=str(exe_dir), text=True, capture_output=True,
-                       creationflags=CREATE_NO_WINDOW)
+    p = None
+    for attempt in range(3):
+        try:
+            p = subprocess.run(cmd, cwd=str(exe_dir), text=True,
+                               capture_output=True,
+                               creationflags=CREATE_NO_WINDOW)
+            break
+        except OSError as e:
+            if getattr(e, "winerror", None) != 225:
+                raise
+            if attempt == 2:
+                raise RuntimeError(
+                    "Windows Defender blocked blurlconvert.exe "
+                    "(WinError 225). That is a false positive — "
+                    "blurlconvert is the unsigned community tool that "
+                    "decrypts Festival audio. Allow it in Windows "
+                    "Security > Virus & threat protection > Protection "
+                    "history, then run again.") from e
+            time.sleep(2)
 
     out = (p.stdout or "").strip()
     err = (p.stderr or "").strip()
