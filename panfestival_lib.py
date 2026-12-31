@@ -438,6 +438,7 @@ def write_song_ini(song_dir: Path, title: str, artist: str, year: str, diffs: Di
         "genre = \n" # same thing here, not provided by the API and I don't have an easy way to look it up, so leaving blank for now
         f"year = {year}\n"
         f"charter = {charter}\n"
+        "icon = festival\n"
         "delay = 0\n"
         "song_length = 0\n"
         "preview_start_time = 0\n"
