@@ -14,9 +14,9 @@ PanFestival turns Fortnite Festival Jam Tracks into ready-to-play song folders f
 
 ## Download
 
-Grab the installer from the [latest release](../../releases/latest): run **`PanFestival-Setup.exe`** and it sets PanFestival up in `C:\Program Files (x86)\PanFestival` with a Start Menu shortcut and an uninstaller. Prefer portable? **`PanFestival.exe`** is still there too — a single self-contained file, no install, no Python, nothing else to set up.
+Grab **`PanFestival.exe`** from the [latest release](../../releases/latest) — a single self-contained file. No install, no Python, nothing else to set up: double-click and go.
 
-**Auto-update:** starting with v1.0.1, PanFestival checks GitHub on launch and offers new versions right in the app. Installed copies update through the Setup; portable copies swap in the new EXE.
+**Auto-update:** starting with v1.0.1, PanFestival checks GitHub on launch and offers new versions right in the app — it downloads the new EXE and restarts itself.
 
 > **Windows SmartScreen:** the EXE isn't code-signed, so Windows may warn the first time you run it. Click **More info → Run anyway**. That's normal for small indie tools like this one.
 
