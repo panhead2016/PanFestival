@@ -33,12 +33,39 @@ import io
 import json
 import os
 import queue
+import re
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import webview
+
+# The app's own version. Bump this (and only this) for each release;
+# the GitHub release tag (v1.0.2, ...) is compared against it at
+# launch by the auto-updater below.
+APP_VERSION = "1.0.1"
+GITHUB_REPO = "panhead2016/PanFestival"
+
+
+def _parse_version(tag: str):
+    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", str(tag).strip())
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def _pick_update(release, current: str):
+    """(version, exe download URL) when a GitHub release dict offers a
+    newer PanFestival.exe than `current`, else None."""
+    remote = _parse_version(release.get("tag_name", ""))
+    local = _parse_version(current)
+    if remote is None or local is None or remote <= local:
+        return None
+    for asset in release.get("assets", []):
+        if str(asset.get("name", "")).lower().endswith(".exe"):
+            return (str(release.get("tag_name", "")).lstrip("v"),
+                    asset.get("browser_download_url", ""))
+    return None
 
 STSUITE_API = "https://api.github.com/repos/iamjrmh/STSuite/releases/latest"
 PLACEHOLDER = "Choose where to save the songs!"
@@ -270,6 +297,27 @@ HTML = r"""<!DOCTYPE html>
     background:linear-gradient(180deg, var(--card1), var(--card2));
     border:1px solid var(--border); border-radius:18px;
     box-shadow:0 24px 60px rgba(0,0,0,.6); padding:16px 18px;}
+  #updater{position:fixed; inset:0; z-index:60; display:flex;
+    align-items:center; justify-content:center;
+    background:rgba(8,3,18,.74);}
+  #updater.hidden{display:none;}
+  .update-card{width:min(440px,92vw);
+    background:linear-gradient(180deg, var(--card1), var(--card2));
+    border:1px solid var(--border); border-radius:18px;
+    box-shadow:0 24px 60px rgba(0,0,0,.6); padding:22px 24px; text-align:center;}
+  .update-title{font-size:19px; font-weight:700;}
+  .update-text{margin-top:8px; color:var(--muted); font-size:14px; line-height:1.45;}
+  .update-btns{display:flex; gap:10px; justify-content:center; margin-top:18px;}
+  .update-btn{padding:10px 18px; border-radius:12px; cursor:pointer;
+    border:1px solid var(--border); background:var(--mutedbg);
+    color:var(--fg); font-size:14px; font-weight:600;}
+  .update-btn.primary{border:none; color:#fff;
+    background:linear-gradient(90deg, var(--flame), var(--violet), var(--accent));}
+  .update-bar{height:8px; border-radius:99px; background:var(--mutedbg);
+    overflow:hidden; margin-top:16px; display:none;}
+  .update-bar > div{height:100%; width:0%; border-radius:99px;
+    background:linear-gradient(90deg, var(--flame), var(--violet), var(--accent));
+    transition:width .2s ease;}
   .picker-head{display:flex; align-items:center; gap:10px; flex:none;}
   .picker-title{font-size:17px; font-weight:700; white-space:nowrap;}
   .picker-head input{flex:1;}
@@ -418,7 +466,19 @@ HTML = r"""<!DOCTYPE html>
     </div>
   </aside>
   </div>
-  <footer>Panhead Industries</footer>
+  <footer>Panhead Industries · <span id="app-ver"></span></footer>
+
+  <div id="updater" class="hidden">
+    <div class="update-card">
+      <div class="update-title">Update available</div>
+      <div class="update-text" id="update-text">A new version of PanFestival is ready.</div>
+      <div class="update-bar" id="update-bar"><div></div></div>
+      <div class="update-btns" id="update-btns">
+        <button class="update-btn primary" id="update-yes">Update now</button>
+        <button class="update-btn" id="update-no">Later</button>
+      </div>
+    </div>
+  </div>
 
   <div id="picker" class="hidden">
     <div class="picker-card">
@@ -464,6 +524,13 @@ HTML = r"""<!DOCTYPE html>
   function setGroup(prefix, on){
     PARTS.forEach(p => { document.getElementById(prefix + "-" + p).checked = on; });
   }
+  document.getElementById("update-yes").addEventListener("click", () => {
+    try { pywebview.api.update_accept(); } catch (e) {}
+  });
+  document.getElementById("update-no").addEventListener("click", () => {
+    document.getElementById("updater").classList.add("hidden");
+    try { pywebview.api.update_dismiss(); } catch (e) {}
+  });
   document.getElementById("pro-all").addEventListener("click", () => setGroup("pro", true));
   document.getElementById("pro-none").addEventListener("click", () => setGroup("pro", false));
   document.getElementById("tap-all").addEventListener("click", () => setGroup("tap", true));
@@ -623,6 +690,33 @@ HTML = r"""<!DOCTYPE html>
     const img = row.querySelector(".recent-art");
     img.addEventListener("load", () => { img.style.opacity = "1"; }, {once:true});
     img.src = dataUri;
+  }
+
+  function pfVersion(v){
+    const el = document.getElementById("app-ver");
+    if (el) el.textContent = "v" + v;
+  }
+  function pfUpdatePrompt(version){
+    document.getElementById("update-text").textContent =
+      "PanFestival " + version + " is available. Update now? The app will download it and restart.";
+    document.getElementById("updater").classList.remove("hidden");
+  }
+  function pfUpdateProgress(pct){
+    const bar = document.getElementById("update-bar");
+    bar.style.display = "block";
+    bar.querySelector("div").style.width = pct + "%";
+    document.getElementById("update-text").textContent =
+      pct >= 100 ? "Installing — restarting…" : "Downloading update… " + pct + "%";
+    if (pct > 0) document.getElementById("update-btns").style.display = "none";
+  }
+  function pfUpdateFailed(){
+    document.getElementById("update-text").textContent =
+      "The update couldn't be downloaded. You're still on this version — it'll offer again next launch.";
+    document.getElementById("update-bar").style.display = "none";
+    const btns = document.getElementById("update-btns");
+    btns.style.display = "flex";
+    document.getElementById("update-yes").style.display = "none";
+    document.getElementById("update-no").textContent = "OK";
   }
 
   let converting = false;
@@ -848,6 +942,9 @@ class Api:
         self._recent_seq = 0
         self._prog_done = 0
         self._prog_total = 0
+        self._update_url = ""
+        self._update_version = ""
+        self._updating = False
         self._frac = 0.0
         self._songs_cache = None
         self._js_lock = threading.Lock()
@@ -1018,6 +1115,106 @@ class Api:
         except Exception:
             pass
         return None
+
+    # ---------- auto-update ----------
+    def update_dismiss(self):
+        return True
+
+    def update_accept(self):
+        if self._updating or self._running or not self._update_url:
+            return False
+        self._updating = True
+        threading.Thread(target=self._do_update, daemon=True).start()
+        return True
+
+    def _check_update(self):
+        """At launch: stamp the version into the footer, then (frozen
+        builds only) ask GitHub for the latest release. Any failure —
+        offline, no release yet, rate limit — stays silent."""
+        time.sleep(3)
+        try:
+            self._js("pfVersion", APP_VERSION)
+        except Exception:
+            pass
+        if not getattr(sys, "frozen", False):
+            return
+        try:
+            import requests
+
+            r = requests.get(
+                f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+                timeout=10, headers={"User-Agent": "PanFestival"})
+            if r.status_code != 200:
+                return
+            picked = _pick_update(r.json(), APP_VERSION)
+            if picked:
+                self._update_version, self._update_url = picked
+                if self._update_url:
+                    self._js("pfUpdatePrompt", self._update_version)
+        except Exception:
+            pass
+
+    def _do_update(self):
+        """Download the new exe, then hand the swap to a detached .bat:
+        a running exe can't overwrite itself, so the helper retries
+        the copy until this process has exited, relaunches the app,
+        and deletes itself."""
+        import subprocess
+
+        try:
+            import requests
+
+            tmp = (Path(tempfile.gettempdir())
+                   / f"PanFestival-{self._update_version}.exe")
+            with requests.get(self._update_url, stream=True, timeout=30,
+                              headers={"User-Agent": "PanFestival"}) as r:
+                r.raise_for_status()
+                total = int(r.headers.get("Content-Length") or 0)
+                got, last = 0, -1
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=1 << 18):
+                        f.write(chunk)
+                        got += len(chunk)
+                        if total:
+                            pct = got * 100 // total
+                            if pct != last:
+                                last = pct
+                                self._js("pfUpdateProgress", pct)
+            if tmp.stat().st_size < 1_000_000:
+                raise ValueError("downloaded file too small to be the app")
+            self._js("pfUpdateProgress", 100)
+            target = Path(sys.executable)
+            helper = Path(tempfile.gettempdir()) / "panfestival-update.bat"
+            helper.write_text(
+                "@echo off\r\n"
+                "set TRIES=0\r\n"
+                ":retry\r\n"
+                f'copy /y "{tmp}" "{target}" >nul 2>&1\r\n'
+                "if not errorlevel 1 goto launch\r\n"
+                "set /a TRIES+=1\r\n"
+                "if %TRIES% geq 90 goto cleanup\r\n"
+                "timeout /t 1 /nobreak >nul\r\n"
+                "goto retry\r\n"
+                ":launch\r\n"
+                f'start "" "{target}"\r\n'
+                ":cleanup\r\n"
+                f'del "{tmp}" >nul 2>&1\r\n'
+                'del "%~f0"\r\n',
+                encoding="ascii")
+            subprocess.Popen(
+                ["cmd", "/c", str(helper)],
+                creationflags=0x08000000 | 0x00000008,
+                close_fds=True)
+            time.sleep(0.6)
+            if self._window is not None:
+                self._window.destroy()
+            os._exit(0)
+        except Exception:
+            self._updating = False
+            try:
+                self._js("pfUpdateFailed")
+            except Exception:
+                pass
 
     def set_log_open(self, open_):
         # The log opens inside the existing window now — the flex layout
@@ -1227,6 +1424,7 @@ def main():
         frameless=True,
     )
     api._window = window
+    threading.Thread(target=api._check_update, daemon=True).start()
     # No native frame is restored: it drew in the Windows accent color
     # (the blue outline Dalton rejected). Resizing runs entirely through
     # the page's invisible edge/corner grips, which track the pointer in
