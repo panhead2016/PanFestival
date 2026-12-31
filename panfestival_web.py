@@ -895,13 +895,34 @@ HTML = r"""<!DOCTYPE html>
   function tapAskDone(choice){
     document.getElementById("tapask").classList.add("hidden");
     if (choice){
-      // From the footer this IS the saved setting; from Convert it only
+      // From Settings this IS the saved setting; from Convert it only
       // sticks when "Remember my choice" was ticked.
       if (tapAskSettings || document.getElementById("tapask-remember").checked){
         try{ localStorage.setItem("pfTapLayout", choice); }catch(e){}
       }
     }
     pfTapState();
+    if (tapAskResolve){ const r = tapAskResolve; tapAskResolve = null; r(choice); }
+  }
+  document.getElementById("tapask-inside").addEventListener("click", () => tapAskDone("inside"));
+  document.getElementById("tapask-parent").addEventListener("click", () => tapAskDone("parent"));
+  document.getElementById("tapask-cancel").addEventListener("click", () => tapAskDone(null));
+  document.getElementById("tapask-each").addEventListener("click", () => {
+    try{ localStorage.removeItem("pfTapLayout"); }catch(e){}
+    tapAskDone(null);
+  });
+  document.getElementById("tapask-change").addEventListener("click", () => tapAskShow(true));
+  async function tapLayout(){
+    const n = PARTS.filter(p => document.getElementById("tap-"+p).checked).length;
+    if (n < 2) return "inside";
+    let saved = null;
+    try{ saved = localStorage.getItem("pfTapLayout"); }catch(e){}
+    if (saved === "inside" || saved === "parent") return saved;
+    document.getElementById("tapask-remember").checked = false;
+    tapAskShow(false);
+    return await new Promise(res => { tapAskResolve = res; });
+  }
+  pfTapState();
 
   // Settings & About dialog (gear in the title bar). The brand/version
   // line and the Tap-folders setting live here now, not in a footer.
@@ -937,27 +958,6 @@ HTML = r"""<!DOCTYPE html>
       st.textContent = "Couldn't reach GitHub just now. Try again in a bit.";
     }
   });
-    if (tapAskResolve){ const r = tapAskResolve; tapAskResolve = null; r(choice); }
-  }
-  document.getElementById("tapask-inside").addEventListener("click", () => tapAskDone("inside"));
-  document.getElementById("tapask-parent").addEventListener("click", () => tapAskDone("parent"));
-  document.getElementById("tapask-cancel").addEventListener("click", () => tapAskDone(null));
-  document.getElementById("tapask-each").addEventListener("click", () => {
-    try{ localStorage.removeItem("pfTapLayout"); }catch(e){}
-    tapAskDone(null);
-  });
-  document.getElementById("tapask-change").addEventListener("click", () => tapAskShow(true));
-  async function tapLayout(){
-    const n = PARTS.filter(p => document.getElementById("tap-"+p).checked).length;
-    if (n < 2) return "inside";
-    let saved = null;
-    try{ saved = localStorage.getItem("pfTapLayout"); }catch(e){}
-    if (saved === "inside" || saved === "parent") return saved;
-    document.getElementById("tapask-remember").checked = false;
-    tapAskShow(false);
-    return await new Promise(res => { tapAskResolve = res; });
-  }
-  pfTapState();
 
   document.getElementById("convert").addEventListener("click", async () => {
     const out = document.getElementById("out").value.trim();
