@@ -12,10 +12,6 @@ PanFestival turns Fortnite Festival Jam Tracks into ready-to-play song folders f
 
 *The full 804-song catalog, converted — live album art up top, everything you just grabbed in the Recently Downloaded rail.*
 
-![PanFestival ready to convert](screenshots/ready.jpg)
-
-*Ready when you are: tick your Pro and Tap parts, choose an output folder, hit Convert.*
-
 ## Download
 
 Grab `PanFestival.exe` from the [latest release](../../releases/latest) and run it. It's a single self-contained file — no install, no Python, nothing else to set up.
