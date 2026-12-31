@@ -8,10 +8,12 @@ This tool allows you to export Fortnite Festival songs into Clone Hero / YARG / 
 import argparse
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
+from urllib.parse import quote
 
 import requests
 import mido
@@ -580,6 +582,340 @@ def split_10ch(audio: Path, out_dir: Path, q: str = "6") -> None:
 
 
 # ----------------------------
+# FNFestivaltoRB fallback
+#
+# Songs with no blurl VUID (brand-new Jam Tracks the archive hasn't
+# indexed yet, e.g. Kill Bill) can still get real audio: the
+# FNFestivaltoRB project publishes Rock Band CON packages built from
+# the same Festival data. The fallback downloads the song's CON,
+# extracts its .mogg + songs.dta from the STFS container, and splits
+# the mogg using the channel layout the dta itself declares — so the
+# stems are the converter's own, not a guessed layout.
+# ----------------------------
+
+FNRB_RAW = "https://raw.githubusercontent.com/FEStoRB/FNFestivaltoRB/main"
+# Hand-authored conversions first, then returning songs, then the
+# Onyx autogens (widest coverage).
+FNRB_FOLDERS = ("fest_full_conversions", "fest_returning_songs",
+                "fest_basic_conversions")
+
+
+class _StfsError(Exception):
+    pass
+
+
+class _StfsPackage:
+    """Minimal read-only STFS (CON/LIVE/PIRS) reader.
+
+    Layout per the Free60 STFS documentation, verified against real
+    FNFestivaltoRB packages: volume descriptor @ 0x379, file table
+    block count LE16 @ 0x37C, first block LE24 @ 0x37E; data base
+    0xC000, 0x1000-byte blocks, one level-0 hash table per 0xAA data
+    blocks (two copies when the header rounds to 0xA000, one when it
+    rounds to 0xB000); hash entries 0x18 bytes with the next-block
+    pointer BE24 at +0x15; file table entries 0x40 bytes (name 0x28,
+    flags @0x28 — low 6 bits name length, 0x80 directory — blocks
+    LE24 @0x29, first block LE24 @0x2F, parent BE16 @0x32, size
+    BE32 @0x34).
+    """
+
+    _BLOCK = 0x1000
+    _PER_L0 = 0xAA
+    _PER_L1 = 0x70E4
+    _END = 0xFFFFFF
+    _BASE = 0xC000
+
+    def __init__(self, data: bytes):
+        if len(data) < self._BASE:
+            raise _StfsError("file too small for an STFS package")
+        if data[:4] not in (b"CON ", b"LIVE", b"PIRS"):
+            raise _StfsError(f"bad magic {data[:4]!r}")
+        self.data = data
+        header_size = struct.unpack_from(">I", data, 0x340)[0]
+        self._table_count = struct.unpack_from("<H", data, 0x37C)[0]
+        self._table_first = int.from_bytes(data[0x37E:0x381], "little")
+        rounded = (header_size + 0xFFF) & ~0xFFF
+        self._shift = 0 if rounded == 0xB000 else 1
+        self.entries = self._read_file_table()
+
+    def _fix_block(self, block: int) -> int:
+        adj = 0
+        if block >= self._PER_L0:
+            adj += ((block // self._PER_L0) + 1) << self._shift
+        if block >= self._PER_L1:
+            adj += ((block // self._PER_L1) + 1) << self._shift
+        return block + adj
+
+    def _read_block(self, block: int) -> bytes:
+        off = self._BASE + self._fix_block(block) * self._BLOCK
+        chunk = self.data[off:off + self._BLOCK]
+        if len(chunk) < self._BLOCK:
+            chunk = chunk + b"\x00" * (self._BLOCK - len(chunk))
+        return chunk
+
+    def _next_block(self, block: int) -> int:
+        table = (self._fix_block(block) - (block % self._PER_L0)
+                 - (1 << self._shift))
+        off = (self._BASE + table * self._BLOCK
+               + (block % self._PER_L0) * 0x18 + 0x15)
+        if off < 0 or off + 3 > len(self.data):
+            return self._END
+        return int.from_bytes(self.data[off:off + 3], "big")
+
+    def _read_file_table(self):
+        raw = []
+        block = self._table_first
+        seen = 0
+        while block != self._END and seen < self._table_count:
+            blk = self._read_block(block)
+            for i in range(0, self._BLOCK, 0x40):
+                rec = blk[i:i + 0x40]
+                flags = rec[0x28]
+                name_len = flags & 0x3F
+                if name_len == 0:
+                    continue
+                name = rec[:name_len].decode("utf-8", "replace")
+                raw.append((
+                    name,
+                    struct.unpack_from(">h", rec, 0x32)[0],
+                    struct.unpack_from(">I", rec, 0x34)[0],
+                    int.from_bytes(rec[0x2F:0x32], "little"),
+                    int.from_bytes(rec[0x29:0x2C], "little"),
+                    bool(flags & 0x80),
+                ))
+            seen += 1
+            block = self._next_block(block)
+        entries = []
+        for name, parent, size, first, count, is_dir in raw:
+            parts = [name]
+            p = parent
+            guard = 0
+            while 0 <= p < len(raw) and guard < 32:
+                parts.append(raw[p][0])
+                p = raw[p][1]
+                guard += 1
+            entries.append({
+                "path": "/".join(reversed(parts)),
+                "size": size, "first": first, "count": count,
+                "is_dir": is_dir,
+            })
+        return entries
+
+    def find(self, suffix: str):
+        suffix = suffix.lower()
+        for e in self.entries:
+            if not e["is_dir"] and e["path"].lower().endswith(suffix):
+                return e
+        return None
+
+    def read_file(self, entry) -> bytes:
+        out = bytearray()
+        block = entry["first"]
+        remaining = entry["size"]
+        steps = 0
+        while remaining > 0 and block != self._END:
+            chunk = self._read_block(block)
+            take = min(self._BLOCK, remaining)
+            out += chunk[:take]
+            remaining -= take
+            steps += 1
+            if steps > entry["count"] + 2:
+                raise _StfsError(f"block chain overrun on {entry['path']}")
+            block = self._next_block(block)
+        if remaining > 0:
+            raise _StfsError(f"short read on {entry['path']}")
+        return bytes(out)
+
+
+def _vorbis_info(mogg: bytes) -> Tuple[int, int]:
+    """(channels, sample rate) from the Vorbis ID header inside a mogg."""
+    j = mogg.find(b"\x01vorbis")
+    if j < 0:
+        raise ValueError("no Vorbis stream found in mogg")
+    return mogg[j + 11], struct.unpack_from("<I", mogg, j + 12)[0]
+
+
+def _strip_mogg_header(mogg: bytes) -> bytes:
+    """Cut a mogg's binary header, leaving the raw Ogg stream.
+
+    ffmpeg's Ogg demuxer refuses the header bytes outright. The
+    header's second uint32 is the offset where the Ogg stream starts
+    (verified on real FNFestivaltoRB moggs); fall back to scanning
+    for the first OggS capture pattern."""
+    if mogg[:4] == b"OggS":
+        return mogg
+    if len(mogg) >= 8:
+        off = struct.unpack_from("<I", mogg, 4)[0]
+        if 0 < off < len(mogg) and mogg[off:off + 4] == b"OggS":
+            return mogg[off:]
+    i = mogg.find(b"OggS")
+    return mogg[i:] if i > 0 else mogg
+
+
+def _parse_dta_tracks(dta: bytes) -> Dict[str, list]:
+    """Channel lists per part from a songs.dta (tracks ...) block."""
+    text = dta.decode("utf-8-sig", "replace")
+    idx = text.find("(tracks")
+    window = text[idx:idx + 900] if idx >= 0 else text
+    tracks: Dict[str, list] = {}
+    for part, chans in re.findall(
+            r"\((drum|bass|guitar|vocals|keys)\s+\(([\d ]+)\)\)", window):
+        tracks[part] = [int(c) for c in chans.split()]
+    return tracks
+
+
+def _pan_expr(channels) -> str:
+    """ffmpeg pan filter body folding a channel list down to stereo."""
+    if len(channels) == 1:
+        c = channels[0]
+        return f"pan=stereo|c0=c{c}|c1=c{c}"
+    if len(channels) == 2:
+        return f"pan=stereo|c0=c{channels[0]}|c1=c{channels[1]}"
+    left, right = channels[0::2], channels[1::2]
+    lw = 1.0 / len(left)
+    rw = 1.0 / len(right) if right else 0.0
+    l_expr = "+".join(f"{lw:.4f}*c{c}" for c in left)
+    r_expr = ("+".join(f"{rw:.4f}*c{c}" for c in right)
+              if right else f"{lw:.4f}*c{left[0]}")
+    return f"pan=stereo|c0={l_expr}|c1={r_expr}"
+
+
+def _ffmpeg_duration(path: Path) -> Optional[float]:
+    try:
+        r = subprocess.run(["ffmpeg", "-i", str(path)], check=False,
+                           capture_output=True, text=True,
+                           creationflags=CREATE_NO_WINDOW)
+        m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr or "")
+        if m:
+            return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    except Exception:
+        pass
+    return None
+
+
+def _split_mogg(mogg: Path, tracks: Dict[str, list], total_channels: int,
+                out_dir: Path, q: str = "6") -> None:
+    """Split a CON mogg into the five CH stems using the dta's own
+    channel map. Channels the dta assigns to none of the four parts
+    (keys, crowd, backing) become song.ogg; a part the dta doesn't
+    have becomes a silent stem of the right length."""
+    require_ffmpeg()
+    graph: Dict[str, list] = {}
+    for part, stem in (("drum", "drums"), ("bass", "bass"),
+                       ("guitar", "guitar"), ("vocals", "vocals")):
+        if tracks.get(part):
+            graph[stem] = tracks[part]
+    used = set()
+    for chans in graph.values():
+        used.update(chans)
+    backing = [c for c in range(total_channels) if c not in used]
+    if backing:
+        graph["song"] = backing
+    if not graph:
+        raise ValueError("dta declares no usable channels")
+
+    names = list(graph.keys())
+    if len(names) == 1:
+        fc = f"[0:a]{_pan_expr(graph[names[0]])}[{names[0]}]"
+    else:
+        fc = "[0:a]asplit={}".format(len(names)) + "".join(
+            f"[g{i}]" for i in range(len(names)))
+        for i, name in enumerate(names):
+            fc += f";[g{i}]{_pan_expr(graph[name])}[{name}]"
+    cmd = ["ffmpeg", "-y", "-i", str(mogg), "-filter_complex", fc]
+    for name in names:
+        cmd += ["-map", f"[{name}]", "-c:a", "libvorbis", "-q:a", q,
+                str(out_dir / f"{name}.ogg")]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+
+    # Silent stems for anything the graph didn't produce.
+    missing = [s for s in ("drums", "bass", "guitar", "vocals", "song")
+               if s not in graph]
+    if missing:
+        dur = None
+        for name in names:
+            dur = _ffmpeg_duration(out_dir / f"{name}.ogg")
+            if dur:
+                break
+        if not dur:
+            raise ValueError("could not size the silent stems")
+        for stem in missing:
+            subprocess.run(
+                ["ffmpeg", "-y", "-f", "lavfi", "-i",
+                 "anullsrc=r=44100:cl=stereo", "-t", f"{dur:.2f}",
+                 "-c:a", "libvorbis", "-q:a", q, str(out_dir / f"{stem}.ogg")],
+                check=True, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+
+
+def fnrb_audio(song_dir: Path, display: str, args) -> bool:
+    """Try to produce the five stems for a no-VUID song from its
+    FNFestivaltoRB CON. Returns True when the stems are in song_dir."""
+    names = [display]
+    cleaned = re.sub(r'[\\/:*?"<>|]', "", display).strip()
+    if cleaned and cleaned != display:
+        names.append(cleaned)
+    con_path = song_dir / "_fnrb.con"
+    mogg_path = song_dir / "_fnrb.mogg"
+    try:
+        url = None
+        for name in names:
+            for folder in FNRB_FOLDERS:
+                cand = f"{FNRB_RAW}/{folder}/{quote(name, safe='')}"
+                try:
+                    head = requests.head(cand, timeout=15,
+                                         allow_redirects=True,
+                                         headers={"User-Agent": "PanFestival"})
+                except Exception:
+                    continue
+                if head.status_code == 200:
+                    url = cand
+                    break
+            if url:
+                break
+        if not url:
+            return False
+        tqdm.write("  Found on FNFestivaltoRB — downloading its CON…")
+        download_file(url, con_path)
+        pkg = _StfsPackage(con_path.read_bytes())
+        mogg_entry = pkg.find(".mogg")
+        if mogg_entry is None:
+            return False
+        mogg = _strip_mogg_header(pkg.read_file(mogg_entry))
+        channels, _rate = _vorbis_info(mogg)
+        tracks: Dict[str, list] = {}
+        dta_entry = pkg.find("songs.dta")
+        if dta_entry is not None:
+            tracks = _parse_dta_tracks(pkg.read_file(dta_entry))
+        if not tracks:
+            if channels != 10:
+                return False
+            # No usable dta: Festival moggs are always laid out
+            # drums/bass/guitar/vocals/backing as stereo pairs.
+            tracks = {"drum": [0, 1], "bass": [2, 3],
+                      "guitar": [4, 5], "vocals": [6, 7]}
+        mogg_path.write_bytes(mogg)
+        if args.progress:
+            print("[[PF_STEP]] 0.72", flush=True)
+        _split_mogg(mogg_path, tracks, channels, song_dir, q=args.oggq)
+        for stem in ("drums", "bass", "guitar", "vocals", "song"):
+            f = song_dir / f"{stem}.ogg"
+            if not f.exists() or f.stat().st_size < 1000:
+                return False
+        if args.progress:
+            print("[[PF_STEP]] 0.97", flush=True)
+        return True
+    except Exception as e:
+        tqdm.write(f"  FNFestivaltoRB fallback failed: {e}")
+        return False
+    finally:
+        if not args.keep_intermediates:
+            con_path.unlink(missing_ok=True)
+            mogg_path.unlink(missing_ok=True)
+
+
+# ----------------------------
 # Main
 # ----------------------------
 
@@ -763,6 +1099,8 @@ def main():
                         dat_path.unlink(missing_ok=True)
                         mid_path.unlink(missing_ok=True)
                     tqdm.write(f"Refreshed (STSuite layout): {display}")
+                    if args.progress:
+                        print(f"[[PF_SKIP]] {artist or ''}\t{title}\t{track.get('au', '')}\t{song_dir}\trefreshed", flush=True)
                 except Exception as e:
                     failures += 1
                     tqdm.write(f"FAILED refreshing {display}: {e}")
@@ -774,6 +1112,11 @@ def main():
             for _f in wanted_folders:
                 write_festival_icon(_f)
             tqdm.write(f"Skipping (already complete): {display}")
+            if args.progress:
+                dest = song_dir
+                if not dest.exists():
+                    dest = next((f for f in wanted_folders if f.exists()), song_dir)
+                print(f"[[PF_SKIP]] {artist or ''}\t{title}\t{track.get('au', '')}\t{dest}\tskipped", flush=True)
             skipped += 1
             continue
 
@@ -854,6 +1197,18 @@ def main():
                 vuid = title_only_lookup.get(title_key)
 
             if not vuid:
+                tqdm.write("  No blurl VUID match found — trying the FNFestivaltoRB fallback…")
+                if fnrb_audio(song_dir, display, args):
+                    tqdm.write("  Audio recovered via FNFestivaltoRB.")
+                    if extra_dirs:
+                        copy_stems_into(song_dir, extra_dirs)
+                    _maybe_remove_main(song_dir)
+                    if args.progress:
+                        dest = song_dir
+                        if not dest.exists() and extra_dirs:
+                            dest = extra_dirs[0]
+                        print(f"[[PF_DONE]] {artist or ''}\t{title}\t{track.get('au', '')}\t{dest}", flush=True)
+                    continue
                 tqdm.write("  No blurl VUID match found (skipping audio).")
                 _maybe_remove_main(song_dir)
                 continue
@@ -896,7 +1251,14 @@ def main():
             _maybe_remove_main(song_dir)
 
             if args.progress:
-                print(f"[[PF_DONE]] {artist or ''}\t{title}\t{track.get('au', '')}", flush=True)
+                # 4th field: the folder the song actually landed in, so
+                # the GUI's Recently Downloaded rows can open it. In
+                # Tap-only mode the main folder is a temp home that was
+                # just removed — point at the first Tap folder instead.
+                dest = song_dir
+                if not dest.exists() and extra_dirs:
+                    dest = extra_dirs[0]
+                print(f"[[PF_DONE]] {artist or ''}\t{title}\t{track.get('au', '')}\t{dest}", flush=True)
 
         except Exception as e:
             failures += 1
