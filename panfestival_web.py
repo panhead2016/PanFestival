@@ -323,6 +323,8 @@ HTML = r"""<!DOCTYPE html>
     align-items:center; justify-content:center;
     background:rgba(8,3,18,.74);}
   #tapask.hidden{display:none;}
+  #tapask-each-row.hidden{display:none;}
+  #tapask-each-row{margin-top:10px;}
   .tapask-remember{display:flex; gap:8px; align-items:center;
     justify-content:center; margin-top:16px; color:var(--muted);
     font-size:13px; cursor:pointer;}
@@ -396,6 +398,10 @@ HTML = r"""<!DOCTYPE html>
   #log::-webkit-scrollbar-thumb{background:#512E72; border-radius:5px;}
   footer{flex:none; text-align:center; color:var(--muted);
     font-size:11px; margin-top:8px;}
+  .foot-link{background:none; border:none; padding:0; cursor:pointer;
+    color:var(--muted); font:inherit;
+    text-decoration:underline dotted; text-underline-offset:2px;}
+  .foot-link:hover{color:var(--fg);}
 </style>
 </head>
 <body>
@@ -491,7 +497,7 @@ HTML = r"""<!DOCTYPE html>
     </div>
   </aside>
   </div>
-  <footer>Panhead Industries · <span id="app-ver"></span></footer>
+  <footer>Panhead Industries · <span id="app-ver"></span> · <button class="foot-link" id="tapask-change" title="Change where multi-part Tap folders go">Tap folders: <span id="tapask-state">ask each time</span></button></footer>
 
   <div id="updater" class="hidden">
     <div class="update-card">
@@ -513,7 +519,10 @@ HTML = r"""<!DOCTYPE html>
         <button class="update-btn primary" id="tapask-inside">Inside the output folder</button>
         <button class="update-btn" id="tapask-parent">Beside it (parent folder)</button>
       </div>
-      <label class="tapask-remember"><input type="checkbox" id="tapask-remember"> Remember my choice</label>
+      <label class="tapask-remember" id="tapask-remember-row"><input type="checkbox" id="tapask-remember"> Remember my choice</label>
+      <div class="update-btns hidden" id="tapask-each-row">
+        <button class="update-btn" id="tapask-each">Ask me each time</button>
+      </div>
       <div class="update-btns">
         <button class="update-btn" id="tapask-cancel">Cancel</button>
       </div>
@@ -815,16 +824,42 @@ HTML = r"""<!DOCTYPE html>
   // inside the output folder or beside it — unless a choice was
   // remembered. Resolves "inside" / "parent", or null on Cancel.
   let tapAskResolve = null;
+  let tapAskSettings = false;  // dialog opened from the footer, not Convert
+  function pfTapState(){
+    let saved = null;
+    try{ saved = localStorage.getItem("pfTapLayout"); }catch(e){}
+    const label = saved === "inside" ? "inside output folder"
+      : saved === "parent" ? "parent folder" : "ask each time";
+    document.getElementById("tapask-state").textContent = label;
+  }
+  function tapAskShow(settings){
+    tapAskSettings = settings;
+    document.getElementById("tapask-remember-row").style.display =
+      settings ? "none" : "";
+    document.getElementById("tapask-each-row").classList.toggle(
+      "hidden", !settings);
+    document.getElementById("tapask").classList.remove("hidden");
+  }
   function tapAskDone(choice){
     document.getElementById("tapask").classList.add("hidden");
-    if (choice && document.getElementById("tapask-remember").checked){
-      try{ localStorage.setItem("pfTapLayout", choice); }catch(e){}
+    if (choice){
+      // From the footer this IS the saved setting; from Convert it only
+      // sticks when "Remember my choice" was ticked.
+      if (tapAskSettings || document.getElementById("tapask-remember").checked){
+        try{ localStorage.setItem("pfTapLayout", choice); }catch(e){}
+      }
     }
+    pfTapState();
     if (tapAskResolve){ const r = tapAskResolve; tapAskResolve = null; r(choice); }
   }
   document.getElementById("tapask-inside").addEventListener("click", () => tapAskDone("inside"));
   document.getElementById("tapask-parent").addEventListener("click", () => tapAskDone("parent"));
   document.getElementById("tapask-cancel").addEventListener("click", () => tapAskDone(null));
+  document.getElementById("tapask-each").addEventListener("click", () => {
+    try{ localStorage.removeItem("pfTapLayout"); }catch(e){}
+    tapAskDone(null);
+  });
+  document.getElementById("tapask-change").addEventListener("click", () => tapAskShow(true));
   async function tapLayout(){
     const n = PARTS.filter(p => document.getElementById("tap-"+p).checked).length;
     if (n < 2) return "inside";
@@ -832,9 +867,10 @@ HTML = r"""<!DOCTYPE html>
     try{ saved = localStorage.getItem("pfTapLayout"); }catch(e){}
     if (saved === "inside" || saved === "parent") return saved;
     document.getElementById("tapask-remember").checked = false;
-    document.getElementById("tapask").classList.remove("hidden");
+    tapAskShow(false);
     return await new Promise(res => { tapAskResolve = res; });
   }
+  pfTapState();
 
   document.getElementById("convert").addEventListener("click", async () => {
     const out = document.getElementById("out").value.trim();
