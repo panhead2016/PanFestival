@@ -319,6 +319,13 @@ HTML = r"""<!DOCTYPE html>
     align-items:center; justify-content:center;
     background:rgba(8,3,18,.74);}
   #updater.hidden{display:none;}
+  #tapask{position:fixed; inset:0; z-index:60; display:flex;
+    align-items:center; justify-content:center;
+    background:rgba(8,3,18,.74);}
+  #tapask.hidden{display:none;}
+  .tapask-remember{display:flex; gap:8px; align-items:center;
+    justify-content:center; margin-top:16px; color:var(--muted);
+    font-size:13px; cursor:pointer;}
   .update-card{width:min(440px,92vw);
     background:linear-gradient(180deg, var(--card1), var(--card2));
     border:1px solid var(--border); border-radius:18px;
@@ -494,6 +501,21 @@ HTML = r"""<!DOCTYPE html>
       <div class="update-btns" id="update-btns">
         <button class="update-btn primary" id="update-yes">Update now</button>
         <button class="update-btn" id="update-no">Later</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="tapask" class="hidden">
+    <div class="update-card">
+      <div class="update-title">Where should the Tap folders go?</div>
+      <div class="update-text">You picked more than one Tap part, so each part gets its own folder — <b>Fortnite Festival - Tap Guitar</b>, <b>Fortnite Festival - Tap Bass</b>, and so on. Put them inside your output folder, or beside it in the parent folder?</div>
+      <div class="update-btns">
+        <button class="update-btn primary" id="tapask-inside">Inside the output folder</button>
+        <button class="update-btn" id="tapask-parent">Beside it (parent folder)</button>
+      </div>
+      <label class="tapask-remember"><input type="checkbox" id="tapask-remember"> Remember my choice</label>
+      <div class="update-btns">
+        <button class="update-btn" id="tapask-cancel">Cancel</button>
       </div>
     </div>
   </div>
@@ -788,9 +810,37 @@ HTML = r"""<!DOCTYPE html>
     const path = await window.pywebview.api.browse();
     if (path) document.getElementById("out").value = path;
   });
+  // Tap-folder placement: with 2+ Tap parts ticked, each part gets its
+  // own "Fortnite Festival - Tap <Part>" folder. Ask where they go —
+  // inside the output folder or beside it — unless a choice was
+  // remembered. Resolves "inside" / "parent", or null on Cancel.
+  let tapAskResolve = null;
+  function tapAskDone(choice){
+    document.getElementById("tapask").classList.add("hidden");
+    if (choice && document.getElementById("tapask-remember").checked){
+      try{ localStorage.setItem("pfTapLayout", choice); }catch(e){}
+    }
+    if (tapAskResolve){ const r = tapAskResolve; tapAskResolve = null; r(choice); }
+  }
+  document.getElementById("tapask-inside").addEventListener("click", () => tapAskDone("inside"));
+  document.getElementById("tapask-parent").addEventListener("click", () => tapAskDone("parent"));
+  document.getElementById("tapask-cancel").addEventListener("click", () => tapAskDone(null));
+  async function tapLayout(){
+    const n = PARTS.filter(p => document.getElementById("tap-"+p).checked).length;
+    if (n < 2) return "inside";
+    let saved = null;
+    try{ saved = localStorage.getItem("pfTapLayout"); }catch(e){}
+    if (saved === "inside" || saved === "parent") return saved;
+    document.getElementById("tapask-remember").checked = false;
+    document.getElementById("tapask").classList.remove("hidden");
+    return await new Promise(res => { tapAskResolve = res; });
+  }
+
   document.getElementById("convert").addEventListener("click", async () => {
     const out = document.getElementById("out").value.trim();
-    const err = await window.pywebview.api.start_convert(out, partsArg("pro"), partsArg("tap"));
+    const layout = await tapLayout();
+    if (!layout) return;
+    const err = await window.pywebview.api.start_convert(out, partsArg("pro"), partsArg("tap"), layout);
     if (err) pfStatus(err);
   });
   document.getElementById("stsuite").addEventListener("click", () => {
@@ -885,8 +935,10 @@ HTML = r"""<!DOCTYPE html>
     const keys = Array.from(pickSelected);
     if (!keys.length){ errEl.textContent = "Tick at least one song first."; return; }
     const out = document.getElementById("out").value.trim();
+    const layout = await tapLayout();
+    if (!layout) return;  // cancelled the placement question; stay open
     const err = await window.pywebview.api.start_convert_selected(
-      out, partsArg("pro"), partsArg("tap"), keys);
+      out, partsArg("pro"), partsArg("tap"), keys, layout);
     if (err){ errEl.textContent = err; return; }  // stay open so the problem is visible
     errEl.textContent = "";
     picker.classList.add("hidden");
@@ -1377,18 +1429,21 @@ class Api:
         self._songs_cache = songs
         return songs
 
-    def start_convert(self, out: str, pro_arg: str, tap_arg: str):
-        return self._start_convert(out, pro_arg, tap_arg, None)
+    def start_convert(self, out: str, pro_arg: str, tap_arg: str,
+                      tap_layout: str = "inside"):
+        return self._start_convert(out, pro_arg, tap_arg, None, tap_layout)
 
-    def start_convert_selected(self, out: str, pro_arg: str, tap_arg: str, keys):
+    def start_convert_selected(self, out: str, pro_arg: str, tap_arg: str,
+                               keys, tap_layout: str = "inside"):
         if not keys:
             return "No songs selected."
         fd, path = tempfile.mkstemp(prefix="panfestival_only_", suffix=".txt")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write("\n".join(str(k) for k in keys))
-        return self._start_convert(out, pro_arg, tap_arg, path)
+        return self._start_convert(out, pro_arg, tap_arg, path, tap_layout)
 
-    def _start_convert(self, out: str, pro_arg: str, tap_arg: str, only_file):
+    def _start_convert(self, out: str, pro_arg: str, tap_arg: str,
+                       only_file, tap_layout: str = "inside"):
         """Returns an error string for the page to show, or None."""
         if self._running:
             return None
@@ -1429,6 +1484,7 @@ class Api:
                     "--stsuite",
                     "--pro", pro_arg,
                     "--tap", tap_arg,
+                    "--tap-layout", tap_layout if tap_layout in ("inside", "parent") else "inside",
                     "--progress",
                 ]
                 if only_file:
