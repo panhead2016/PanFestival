@@ -712,6 +712,8 @@ def main():
             continue
 
         song_dir.mkdir(parents=True, exist_ok=True)
+        if args.progress:
+            print(f"[[PF_SONG]] {artist or ''}\t{title}\t{track.get('au', '')}", flush=True)
         tqdm.write(f"\n=== {display} ===")
         if song_dir.exists() and any(song_dir.iterdir()):
              tqdm.write("  Partial folder detected. Resuming...")
