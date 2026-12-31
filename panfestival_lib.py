@@ -821,6 +821,9 @@ def main():
 
             _maybe_remove_main(song_dir)
 
+            if args.progress:
+                print(f"[[PF_DONE]] {artist or ''}\t{title}\t{track.get('au', '')}", flush=True)
+
         except Exception as e:
             failures += 1
             tqdm.write(f"FAILED: {e}")
