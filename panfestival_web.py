@@ -21,11 +21,10 @@ Untick a whole group to skip it — e.g. Tap only, with no Pro entries.
 Already-converted songs are skipped, so re-run this whenever new Jam
 Tracks drop.
 
-blurlconvert.exe, ffmpeg.exe and keys.bin are bundled inside the EXE
-(extracted to a temp folder at launch) and run windowless — no
-PowerShell, no console flashes. Branding is PanGen-family (cast iron +
-amber) with PanFestival's own skillet-guitar mark as the EXE/window
-icon only — no logo inside the window.
+ffmpeg.exe and keys.bin are bundled inside the EXE (extracted to a
+temp folder at launch) and run windowless — no PowerShell, no console
+flashes. (blurl decryption is native since 1.0.2; the third-party
+blurlconvert.exe tool is gone — Defender kept convicting it.)
 """
 
 import base64
@@ -908,7 +907,7 @@ def resource_dir() -> Path:
 
 
 def tools_dir() -> Path:
-    """Folder holding blurlconvert.exe / ffmpeg.exe / keys.bin. An
+    """Folder holding ffmpeg.exe / keys.bin. An
     installed copy keeps them together in a tools folder beside the
     exe — one stable address, so Windows Defender learns the files
     instead of swatting a fresh temp-folder extraction every launch
@@ -916,7 +915,7 @@ def tools_dir() -> Path:
     to the bundled resources."""
     if getattr(sys, "frozen", False):
         t = Path(sys.executable).resolve().parent / "tools"
-        if (t / "blurlconvert.exe").exists():
+        if (t / "keys.bin").exists():
             return t
     return resource_dir()
 
@@ -1400,13 +1399,12 @@ class Api:
             return "Tick at least one entry type first."
 
         base = tools_dir()
-        blurl = base / "blurlconvert.exe"
-        if not blurl.exists():
-            blurl = Path(__file__).resolve().parent / "blurlconvert.exe"
-        if not blurl.exists():
-            return "blurlconvert.exe not found next to the app — cannot run."
-        # Bundled tools first on PATH so the converter finds ffmpeg (and
-        # blurlconvert finds its own neighbour ffmpeg).
+        keys = base / "keys.bin"
+        if not keys.exists():
+            keys = Path(__file__).resolve().parent / "keys.bin"
+        if not keys.exists():
+            return "keys.bin not found next to the app — cannot run."
+        # Bundled tools first on PATH so the converter finds ffmpeg.
         os.environ["PATH"] = str(base) + os.pathsep + os.environ.get("PATH", "")
 
         import panfestival_lib
@@ -1426,7 +1424,7 @@ class Api:
             try:
                 argv = [
                     "panfestival.py",
-                    "--blurl-exe", str(blurl),
+                    "--keys-bin", str(keys),
                     "--out", out,
                     "--stsuite",
                     "--pro", pro_arg,
