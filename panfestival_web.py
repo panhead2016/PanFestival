@@ -55,19 +55,27 @@ def _parse_version(tag: str):
 
 def _pick_update(release, current: str, installed: bool = False):
     """(version, download URL) when a GitHub release dict offers a newer
-    build than `current`, else None. Asset names are matched EXACTLY:
-    installed copies take PanFestival-Setup.exe, portable copies take
-    PanFestival.exe — a release carrying both can never feed the
-    installer to a portable copy or the other way round. (The 1.0.1
-    picker took the first .exe it saw; releases must therefore keep
-    PanFestival.exe as the FIRST uploaded asset for its sake.)"""
+    build than `current`, else None. Installed copies take the asset
+    named PanFestival-Setup.exe; portable copies take any other
+    PanFestival*.exe asset (PanFestival.exe, PanFestival.v1.0.4.exe, …)
+    — a release carrying both can never feed the installer to a
+    portable copy or the other way round. NOTE: the pickers shipped in
+    1.0.2 and 1.0.3 matched the portable name EXACTLY (PanFestival.exe),
+    so releases must keep that exact asset name until those builds are
+    out of circulation."""
     remote = _parse_version(release.get("tag_name", ""))
     local = _parse_version(current)
     if remote is None or local is None or remote <= local:
         return None
-    want = "panfestival-setup.exe" if installed else "panfestival.exe"
     for asset in release.get("assets", []):
-        if str(asset.get("name", "")).lower() == want:
+        name = str(asset.get("name", "")).lower()
+        if installed:
+            matched = name == "panfestival-setup.exe"
+        else:
+            matched = (name.startswith("panfestival")
+                       and name.endswith(".exe")
+                       and name != "panfestival-setup.exe")
+        if matched:
             return (str(release.get("tag_name", "")).lstrip("v"),
                     asset.get("browser_download_url", ""))
     return None
