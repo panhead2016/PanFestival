@@ -242,7 +242,7 @@ CANCEL_REQUESTED = False
 # Tap entries (the pad charts): one entry per part, built with the
 # STSuite layout — the part's pad chart in the PAD GUITAR slot, plastic
 # charts in the PART slots. Each part gets its own library root named
-# "<base> - Tap <Part>" beside the main library folder.
+# "Fortnite Festival - Tap <Part>" beside the main library folder.
 TAP_PARTS = (
     ("PART GUITAR", "Guitar"),
     ("PART BASS", "Bass"),
@@ -969,8 +969,11 @@ def main():
     args.out = args.out.resolve()
     # Library layout: Pro entries live directly in --out (no label).
     # Each selected Tap part gets a sibling root named
-    # "<base> - Tap <Part>", where <base> is the --out folder name.
-    base = args.out.name
+    # "Fortnite Festival - Tap <Part>" beside the --out folder — a fixed
+    # name, never inherited from the --out folder's own name (Dalton,
+    # 2026-12-31: a library called "Fortnite Festival (Arcade - Guitar)"
+    # produced siblings like "Fortnite Festival (Arcade - Guitar) - Tap
+    # Bass", which he did not want).
 
     def _parse_parts(spec):
         if spec.strip().lower() in ("", "none"):
@@ -981,12 +984,12 @@ def main():
     tap_wanted = _parse_parts(args.tap)
     selected_taps = tuple(x for x in TAP_PARTS if x[1].lower() in tap_wanted)
     # A single selected Tap part shares the library folder itself; two or
-    # more each get a sibling root "<base> - Tap <Part>".
+    # more each get a sibling root "Fortnite Festival - Tap <Part>".
     single_tap = len(selected_taps) == 1
     if single_tap:
         tap_roots = {part: args.out for _src, part in selected_taps}
     else:
-        tap_roots = {part: (args.out.parent / f"{base} - Tap {part}").resolve()
+        tap_roots = {part: (args.out.parent / f"Fortnite Festival - Tap {part}").resolve()
                      for _src, part in selected_taps}
     args.out.mkdir(parents=True, exist_ok=True)
 
