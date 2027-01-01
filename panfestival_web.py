@@ -1449,6 +1449,7 @@ class Api:
                 "timeout /t 1 /nobreak >nul\r\n"
                 "goto retry\r\n"
                 ":launch\r\n"
+                "timeout /t 3 /nobreak >nul\r\n"
                 f'start "" "{target}"\r\n'
                 ":cleanup\r\n"
                 f'del "{tmp}" >nul 2>&1\r\n'
