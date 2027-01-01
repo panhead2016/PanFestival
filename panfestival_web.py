@@ -1395,12 +1395,16 @@ class Api:
 
     def _do_update(self):
         """Portable copies: download the new exe, then hand the swap to
-        a detached .bat — a running exe can't overwrite itself, so the
-        helper retries the copy until this process has exited,
-        relaunches the app, and deletes itself. Installed copies:
-        download PanFestival-Setup.exe and run it (it asks for admin,
-        installs over the top, and offers to relaunch), then exit so
-        no file is locked."""
+        a windowless VBScript helper run by wscript.exe (no console
+        window ever appears) — a running exe can't overwrite itself,
+        so the helper retries the copy until this process has exited,
+        relaunches the app, and verifies the relaunch via the
+        heartbeat file main() writes once its window exists; a launch
+        that never gets that far (the PyInstaller DLL error dialog)
+        is killed and retried. Installed copies: download
+        PanFestival-Setup.exe and run it (it asks for admin, installs
+        over the top, and offers to relaunch), then exit so no file
+        is locked."""
         import subprocess
 
         try:
@@ -1437,26 +1441,67 @@ class Api:
                     self._window.destroy()
                 os._exit(0)
             target = Path(sys.executable)
-            helper = Path(tempfile.gettempdir()) / "panfestival-update.bat"
+            tmpdir = Path(tempfile.gettempdir())
+            heartbeat = tmpdir / "panfestival-launched.txt"
+
+            def vbs_str(p):
+                return '"' + str(p).replace('"', '""') + '"'
+
+            # Windowless helper (wscript.exe has no console at all, so
+            # no CMD window ever flashes). It clears any stale
+            # heartbeat, retries the copy until this process exits,
+            # settles, launches the new exe, and polls for the
+            # heartbeat main() writes once its window exists. No
+            # heartbeat within 20s means the launch died before Python
+            # ran (the bootloader DLL error dialog): kill it and
+            # relaunch, up to 3 attempts. The downloaded exe is
+            # deleted at the end; the tiny .vbs itself stays in Temp
+            # and is overwritten by the next update.
+            helper = tmpdir / "panfestival-update.vbs"
             helper.write_text(
-                "@echo off\r\n"
-                "set TRIES=0\r\n"
-                ":retry\r\n"
-                f'copy /y "{tmp}" "{target}" >nul 2>&1\r\n'
-                "if not errorlevel 1 goto launch\r\n"
-                "set /a TRIES+=1\r\n"
-                "if %TRIES% geq 90 goto cleanup\r\n"
-                "timeout /t 1 /nobreak >nul\r\n"
-                "goto retry\r\n"
-                ":launch\r\n"
-                "timeout /t 3 /nobreak >nul\r\n"
-                f'start "" "{target}"\r\n'
-                ":cleanup\r\n"
-                f'del "{tmp}" >nul 2>&1\r\n'
-                'del "%~f0"\r\n',
+                "Option Explicit\r\n"
+                "Dim fso, shell, tries, attempt, waited, ok\r\n"
+                f"Dim tmpFile, targetFile, hbFile, imgName\r\n"
+                f"tmpFile = {vbs_str(tmp)}\r\n"
+                f"targetFile = {vbs_str(target)}\r\n"
+                f"hbFile = {vbs_str(heartbeat)}\r\n"
+                f"imgName = {vbs_str(target.name)}\r\n"
+                "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n"
+                "Set shell = CreateObject(\"WScript.Shell\")\r\n"
+                "On Error Resume Next\r\n"
+                "If fso.FileExists(hbFile) Then fso.DeleteFile hbFile, True\r\n"
+                "Err.Clear\r\n"
+                "tries = 0\r\n"
+                "Do While tries < 90\r\n"
+                "  fso.CopyFile tmpFile, targetFile, True\r\n"
+                "  If Err.Number = 0 Then Exit Do\r\n"
+                "  Err.Clear\r\n"
+                "  tries = tries + 1\r\n"
+                "  WScript.Sleep 1000\r\n"
+                "Loop\r\n"
+                "On Error GoTo 0\r\n"
+                "WScript.Sleep 3000\r\n"
+                "ok = False\r\n"
+                "For attempt = 1 To 3\r\n"
+                "  shell.Run \"\"\"\" & targetFile & \"\"\"\", 1, False\r\n"
+                "  waited = 0\r\n"
+                "  Do While waited < 20\r\n"
+                "    WScript.Sleep 1000\r\n"
+                "    waited = waited + 1\r\n"
+                "    If fso.FileExists(hbFile) Then\r\n"
+                "      ok = True\r\n"
+                "      Exit Do\r\n"
+                "    End If\r\n"
+                "  Loop\r\n"
+                "  If ok Then Exit For\r\n"
+                "  shell.Run \"taskkill /f /im \"\"\" & imgName & \"\"\"\", 0, True\r\n"
+                "  WScript.Sleep 1000\r\n"
+                "Next\r\n"
+                "On Error Resume Next\r\n"
+                "fso.DeleteFile tmpFile, True\r\n",
                 encoding="ascii")
             subprocess.Popen(
-                ["cmd", "/c", str(helper)],
+                ["wscript.exe", str(helper)],
                 creationflags=0x08000000 | 0x00000008,
                 close_fds=True)
             time.sleep(0.6)
@@ -1713,6 +1758,15 @@ def main():
         frameless=True,
     )
     api._window = window
+    # Launch heartbeat: the update helper polls for this file to prove
+    # a relaunched copy actually got its window up (a bootloader-level
+    # failure never reaches Python, so it never writes one).
+    try:
+        (Path(tempfile.gettempdir())
+         / "panfestival-launched.txt").write_text(
+            APP_VERSION, encoding="ascii")
+    except Exception:
+        pass
     threading.Thread(target=api._check_update, daemon=True).start()
     # No native frame is restored: it drew in the Windows accent color
     # (the blue outline Dalton rejected). Resizing runs entirely through
