@@ -1448,58 +1448,104 @@ class Api:
                 return '"' + str(p).replace('"', '""') + '"'
 
             # Windowless helper (wscript.exe has no console at all, so
-            # no CMD window ever flashes). It clears any stale
-            # heartbeat, retries the copy until this process exits,
-            # settles, launches the new exe, and polls for the
-            # heartbeat main() writes once its window exists. No
-            # heartbeat within 20s means the launch died before Python
-            # ran (the bootloader DLL error dialog): kill it and
-            # relaunch, up to 3 attempts. The downloaded exe is
-            # deleted at the end; the tiny .vbs itself stays in Temp
-            # and is overwritten by the next update.
+            # no CMD window ever flashes), hardened after the 1.0.6
+            # live test: (1) On Error Resume Next runs top to bottom —
+            # the old script re-enabled hard errors for the retry
+            # block, so one failed relaunch surfaced as a Windows
+            # Script Host popup; this one can never show a dialog.
+            # (2) Every step is logged to panfestival-update.log in
+            # Temp, so a failure leaves evidence instead of a shrug.
+            # (3) The copy is verified (target exists, size matches
+            # the download) before any launch. (4) Before each launch
+            # the helper waits for the target file to be present —
+            # in the 1.0.6 test the swapped exe was missing by the
+            # second attempt, unexplained — and logs what it finds.
+            # (5) Launches go through explorer.exe, mimicking the
+            # double-click that has always worked, instead of a
+            # script-parented start. (6) Five attempts with a growing
+            # settle; a launch that writes no heartbeat within 25s
+            # died before Python ran (the bootloader DLL dialog) and
+            # is killed before the next try. The script is written as
+            # raw bytes so Windows text translation can't double its
+            # line endings. The downloaded exe is deleted at the end
+            # either way; the .vbs and .log stay in Temp and are
+            # overwritten by the next update.
+            log_file = tmpdir / "panfestival-update.log"
             helper = tmpdir / "panfestival-update.vbs"
-            helper.write_text(
-                "Option Explicit\r\n"
-                "Dim fso, shell, tries, attempt, waited, ok\r\n"
-                f"Dim tmpFile, targetFile, hbFile, imgName\r\n"
-                f"tmpFile = {vbs_str(tmp)}\r\n"
-                f"targetFile = {vbs_str(target)}\r\n"
-                f"hbFile = {vbs_str(heartbeat)}\r\n"
-                f"imgName = {vbs_str(target.name)}\r\n"
-                "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n"
-                "Set shell = CreateObject(\"WScript.Shell\")\r\n"
-                "On Error Resume Next\r\n"
-                "If fso.FileExists(hbFile) Then fso.DeleteFile hbFile, True\r\n"
-                "Err.Clear\r\n"
-                "tries = 0\r\n"
-                "Do While tries < 90\r\n"
-                "  fso.CopyFile tmpFile, targetFile, True\r\n"
-                "  If Err.Number = 0 Then Exit Do\r\n"
-                "  Err.Clear\r\n"
-                "  tries = tries + 1\r\n"
-                "  WScript.Sleep 1000\r\n"
-                "Loop\r\n"
-                "On Error GoTo 0\r\n"
-                "WScript.Sleep 3000\r\n"
-                "ok = False\r\n"
-                "For attempt = 1 To 3\r\n"
-                "  shell.Run \"\"\"\" & targetFile & \"\"\"\", 1, False\r\n"
-                "  waited = 0\r\n"
-                "  Do While waited < 20\r\n"
-                "    WScript.Sleep 1000\r\n"
-                "    waited = waited + 1\r\n"
-                "    If fso.FileExists(hbFile) Then\r\n"
-                "      ok = True\r\n"
-                "      Exit Do\r\n"
-                "    End If\r\n"
-                "  Loop\r\n"
-                "  If ok Then Exit For\r\n"
-                "  shell.Run \"taskkill /f /im \"\"\" & imgName & \"\"\"\", 0, True\r\n"
-                "  WScript.Sleep 1000\r\n"
-                "Next\r\n"
-                "On Error Resume Next\r\n"
-                "fso.DeleteFile tmpFile, True\r\n",
-                encoding="ascii")
+            vbs_lines = [
+                "Option Explicit",
+                "On Error Resume Next",
+                "Dim fso, shell, tmpFile, targetFile, hbFile, logFile, imgName",
+                f"tmpFile = {vbs_str(tmp)}",
+                f"targetFile = {vbs_str(target)}",
+                f"hbFile = {vbs_str(heartbeat)}",
+                f"logFile = {vbs_str(log_file)}",
+                f"imgName = {vbs_str(target.name)}",
+                'Set fso = CreateObject("Scripting.FileSystemObject")',
+                'Set shell = CreateObject("WScript.Shell")',
+                "Sub Log(msg)",
+                "  Dim lf",
+                "  Set lf = fso.OpenTextFile(logFile, 8, True)",
+                '  lf.WriteLine Now & " " & msg',
+                "  lf.Close",
+                "End Sub",
+                'Call Log("helper start target=" & targetFile)',
+                "If fso.FileExists(hbFile) Then fso.DeleteFile hbFile, True",
+                "Err.Clear",
+                "Dim srcSize, tries, copied",
+                "srcSize = fso.GetFile(tmpFile).Size",
+                "copied = False",
+                "tries = 0",
+                "Do While tries < 120",
+                "  Err.Clear",
+                "  fso.CopyFile tmpFile, targetFile, True",
+                "  If Err.Number = 0 Then",
+                "    If fso.FileExists(targetFile) Then",
+                "      If fso.GetFile(targetFile).Size = srcSize Then copied = True",
+                "    End If",
+                "  End If",
+                "  If copied Then Exit Do",
+                "  tries = tries + 1",
+                "  WScript.Sleep 1000",
+                "Loop",
+                'Call Log("copy ok=" & copied & " tries=" & tries)',
+                "Dim attempt, waited, ok, settle",
+                "ok = False",
+                "For attempt = 1 To 5",
+                "  settle = 2000 + attempt * 1500",
+                "  WScript.Sleep settle",
+                "  waited = 0",
+                "  Do While waited < 30",
+                "    If fso.FileExists(targetFile) Then Exit Do",
+                "    WScript.Sleep 1000",
+                "    waited = waited + 1",
+                "  Loop",
+                "  If Not fso.FileExists(targetFile) Then",
+                '    Call Log("attempt " & attempt & ": target missing after 30s wait")',
+                "  Else",
+                '    shell.Run "explorer.exe """ & targetFile & """", 1, False',
+                '    Call Log("attempt " & attempt & ": launched via explorer err=" & Err.Number)',
+                "    Err.Clear",
+                "    waited = 0",
+                "    Do While waited < 25",
+                "      WScript.Sleep 1000",
+                "      waited = waited + 1",
+                "      If fso.FileExists(hbFile) Then",
+                "        ok = True",
+                "        Exit Do",
+                "      End If",
+                "    Loop",
+                '    Call Log("attempt " & attempt & ": heartbeat=" & ok)',
+                "    If ok Then Exit For",
+                '    shell.Run "taskkill /f /im """ & imgName & """", 0, True',
+                "    Err.Clear",
+                "  End If",
+                "Next",
+                "fso.DeleteFile tmpFile, True",
+                'Call Log("helper end ok=" & ok)',
+            ]
+            helper.write_bytes(
+                ("\r\n".join(vbs_lines) + "\r\n").encode("ascii"))
             subprocess.Popen(
                 ["wscript.exe", str(helper)],
                 creationflags=0x08000000 | 0x00000008,
